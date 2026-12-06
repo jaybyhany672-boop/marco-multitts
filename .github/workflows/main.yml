@@ -5,10 +5,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
-      - name: python 3.12
+      - name: python 3.11
         uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: '3.11'
       - name: deps
         run: |
           sudo apt-get update -qq
@@ -19,11 +19,7 @@ jobs:
           export PATH=/tmp/bin:$PATH
           python3 -V
           python3 -m pip install -q --upgrade pip wheel setuptools > /tmp/pip0.log 2>&1; echo "PIP0_EXIT=$?"
-          python3 -m pip install -q numpy scipy scikit-learn numba soundfile soxr onnxruntime gdown > /tmp/pip1.log 2>&1; echo "PIP1_EXIT=$?"; tail -6 /tmp/pip1.log
-          python3 -m pip install -q --only-binary=:all: pyworld pysptk > /tmp/pip2.log 2>&1; echo "PIP2_WHEEL_EXIT=$?"; tail -8 /tmp/pip2.log
-          if ! python3 -c "import pyworld, pysptk" > /dev/null 2>&1; then
-            python3 -m pip install -q --no-build-isolation pyworld pysptk >> /tmp/pip2.log 2>&1; echo "PIP2_SRC_EXIT=$?"; tail -12 /tmp/pip2.log
-          fi
+          python3 -m pip install -q numpy scipy scikit-learn numba soundfile soxr pyworld pysptk onnxruntime gdown > /tmp/pip1.log 2>&1; echo "PIP1_EXIT=$?"; tail -8 /tmp/pip1.log
           python3 - <<'PY'
           import importlib
           for m in ["numpy","scipy","sklearn","numba","soundfile","soxr","onnxruntime","gdown","pyworld","pysptk"]:
