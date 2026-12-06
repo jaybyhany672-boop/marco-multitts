@@ -1,0 +1,57 @@
+name: kore-refix
+on: workflow_dispatch
+jobs:
+  refix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    steps:
+      - name: deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake g++ make git pkg-config ffmpeg unzip zip
+          mkdir -p /tmp/bin
+          printf '#!/bin/sh\nexec /usr/bin/cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "$@"\n' > /tmp/bin/cmake
+          chmod +x /tmp/bin/cmake
+      - name: fetch voice
+        run: |
+          mkdir -p /tmp/v
+          curl -sSL --retry 3 -o /tmp/v/voice.zip https://github.com/jaybyhany672-boop/marco-multitts/releases/download/kore-full/kore-full-voice.zip
+          ls -l /tmp/v/voice.zip
+          unzip -q -o /tmp/v/voice.zip -d /tmp/v
+          echo "BEFORE"; cat /tmp/v/KoreFull/voice.info
+      - name: fix gender
+        run: |
+          sed -i 's/^gender=male$/gender=female/' /tmp/v/KoreFull/voice.info
+          echo "AFTER"; cat /tmp/v/KoreFull/voice.info
+          cd /tmp/v && rm -f /tmp/kore-full-voice-female.zip && zip -qr /tmp/kore-full-voice-female.zip KoreFull
+          ls -l /tmp/kore-full-voice-female.zip
+          sha256sum /tmp/kore-full-voice-female.zip
+      - name: engine
+        run: |
+          export PATH=/tmp/bin:$PATH
+          git clone -q --depth 1 https://github.com/riadassoum/Fasih.git f
+          cd f && bash unit/build_engine.sh > /tmp/engine.log 2>&1
+          echo "ENGINE_EXIT=$?"
+          tail -2 /tmp/engine.log
+      - name: verify synthesis
+        run: |
+          mkdir -p /tmp/data/languages /tmp/data/voices
+          ln -sfn "$PWD/f/lang/Arabic" /tmp/data/languages/Arabic
+          cp -r /tmp/v/KoreFull /tmp/data/voices/KoreFull
+          printf '%s\n' 'هَذَا نَصٌّ لِلتَّحَقُّقِ مِنْ أَنَّ الصَّوْتَ يَعْمَلُ بَعْدَ تَصْحِيحِ بَيَانَاتِ الْجِنْسِ، وَأَنَّ الطَّبَقَةَ لَمْ تَتَغَيَّرْ.' > /tmp/say.txt
+          RHVOICE_DATA_PATH=/tmp/data LD_LIBRARY_PATH="$PWD/f/build/rhvoice/b/src/core" ./f/build/rhvoice/b/src/test/RHVoice-test -p KoreFull -i /tmp/say.txt -o /tmp/verify.wav -R 24000 2>&1 | tail -3
+          python3 -c "import wave; w=wave.open('/tmp/verify.wav'); print('VERIFY_SEC', round(w.getnframes()/w.getframerate(),2))"
+          ffmpeg -y -loglevel error -i /tmp/verify.wav -codec:a libmp3lame -b:a 96k /tmp/verify.mp3
+          ls -l /tmp/verify.mp3
+      - name: release female
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete kore-full-female --yes --repo "$GITHUB_REPOSITORY" || true
+          gh release create kore-full-female /tmp/kore-full-voice-female.zip /tmp/verify.mp3 --repo "$GITHUB_REPOSITORY" --title "Kore full voice (female metadata)" --notes "Same trained voice as kore-full; voice.info gender corrected from male to female. The kore-full release is left untouched."
+      - name: summary
+        if: always()
+        run: |
+          { echo "## kore refix"; echo "### before"; cat /tmp/v/KoreFull/voice.info; echo "### after"; cat /tmp/v/KoreFull/voice.info; echo "### zip"; ls -l /tmp/kore-full-voice-female.zip 2>/dev/null; echo "### engine"; tail -3 /tmp/engine.log; } >> "$GITHUB_STEP_SUMMARY"
