@@ -1,0 +1,60 @@
+name: kore-pron3
+on: workflow_dispatch
+jobs:
+  pron3:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    steps:
+      - name: deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake g++ make git pkg-config ffmpeg unzip
+          mkdir -p /tmp/bin
+          printf '#!/bin/sh\nexec /usr/bin/cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "$@"\n' > /tmp/bin/cmake
+          chmod +x /tmp/bin/cmake
+      - name: engine
+        run: |
+          export PATH=/tmp/bin:$PATH
+          git clone -q --depth 1 https://github.com/riadassoum/Fasih.git f
+          cd f && bash unit/build_engine.sh > /tmp/engine.log 2>&1
+          echo "ENGINE_EXIT=$?"
+          tail -3 /tmp/engine.log
+          ls -l build/rhvoice/b/src/test/RHVoice-test
+      - name: voice and texts
+        run: |
+          mkdir -p /tmp/v /tmp/t /tmp/out
+          curl -sSL --retry 3 -o /tmp/v/voice.zip https://github.com/jaybyhany672-boop/marco-multitts/releases/download/kore-full/kore-full-voice.zip
+          unzip -q -o /tmp/v/voice.zip -d /tmp/v
+          ls -l /tmp/v/KoreFull | head -8
+          printf '%s\n' 'نَظَرَ نَاظِرٌ إِلَى ظِلِّ الظَّبْيِ فِي الظَّهِيرَةِ.' > /tmp/t/p1.txt
+          printf '%s\n' 'ضَحِكَ ضَاحِكٌ مِنْ ضِيقِ الضَّرْسِ.' > /tmp/t/p2.txt
+          printf '%s\n' 'غَنَّى غُرَابٌ غَرِيبٌ عَلَى غُصْنٍ غَرِيبٍ.' > /tmp/t/p3.txt
+          wc -c /tmp/t/p1.txt /tmp/t/p2.txt /tmp/t/p3.txt
+          cat /tmp/t/p1.txt /tmp/t/p2.txt /tmp/t/p3.txt
+      - name: synthesize
+        run: |
+          mkdir -p /tmp/data/languages /tmp/data/voices
+          ln -sfn "$PWD/f/lang/Arabic" /tmp/data/languages/Arabic
+          cp -r /tmp/v/KoreFull /tmp/data/voices/KoreFull
+          export RHVOICE_DATA_PATH=/tmp/data
+          export LD_LIBRARY_PATH="$PWD/f/build/rhvoice/b/src/core"
+          for i in 1 2 3; do
+            ./f/build/rhvoice/b/src/test/RHVoice-test -p KoreFull -i /tmp/t/p$i.txt -o /tmp/out/p$i.wav -R 24000 2>&1 | tail -2
+            ffmpeg -y -loglevel error -i /tmp/out/p$i.wav -codec:a libmp3lame -b:a 96k -ar 24000 -ac 1 /tmp/out/kore-pron-$i.mp3
+          done
+          ls -l /tmp/out
+      - name: report
+        if: always()
+        run: |
+          python3 -c "import wave,glob,os;[print(os.path.basename(f), round(wave.open(f).getnframes()/wave.open(f).getframerate(),2),'sec') for f in sorted(glob.glob('/tmp/out/*.wav'))]" > /tmp/dur.txt 2>&1 || true
+          cat /tmp/dur.txt
+          { echo "## kore pron3"; echo "### durations"; cat /tmp/dur.txt; echo "### files"; ls -l /tmp/out; } >> "$GITHUB_STEP_SUMMARY"
+      - name: publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete kore-pron3 --yes --repo "$GITHUB_REPOSITORY" || true
+          gh release create kore-pron3 /tmp/out/kore-pron-1.mp3 /tmp/out/kore-pron-2.mp3 /tmp/out/kore-pron-3.mp3 --repo "$GITHUB_REPOSITORY" --title "KoreFull: ظ ض غ test" --notes "Three short sentences from the trained KoreFull voice: ظ، ض، غ"
+          echo published
