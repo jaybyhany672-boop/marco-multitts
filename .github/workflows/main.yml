@@ -18,8 +18,20 @@ jobs:
           chmod +x /tmp/bin/cmake
           export PATH=/tmp/bin:$PATH
           python3 -V
-          python3 -m pip install -q numpy scipy scikit-learn numba soundfile soxr pyworld pysptk onnxruntime gdown
-          python3 -c "import numpy,onnxruntime,pyworld,pysptk,soxr,soundfile,numba,sklearn,gdown;print('DEPS_OK')"
+          python3 -m pip install -q --upgrade pip wheel setuptools > /tmp/pip0.log 2>&1; echo "PIP0_EXIT=$?"
+          python3 -m pip install -q numpy scipy scikit-learn numba soundfile soxr onnxruntime gdown > /tmp/pip1.log 2>&1; echo "PIP1_EXIT=$?"; tail -6 /tmp/pip1.log
+          python3 -m pip install -q --only-binary=:all: pyworld pysptk > /tmp/pip2.log 2>&1; echo "PIP2_WHEEL_EXIT=$?"; tail -8 /tmp/pip2.log
+          if ! python3 -c "import pyworld, pysptk" > /dev/null 2>&1; then
+            python3 -m pip install -q --no-build-isolation pyworld pysptk >> /tmp/pip2.log 2>&1; echo "PIP2_SRC_EXIT=$?"; tail -12 /tmp/pip2.log
+          fi
+          python3 - <<'PY'
+          import importlib
+          for m in ["numpy","scipy","sklearn","numba","soundfile","soxr","onnxruntime","gdown","pyworld","pysptk"]:
+              try:
+                  importlib.import_module(m); print("DEP_OK", m)
+              except Exception as e:
+                  print("DEP_MISSING", m, type(e).__name__, str(e)[:200])
+          PY
       - name: engine
         run: |
           export PATH=/tmp/bin:$PATH
@@ -96,7 +108,11 @@ jobs:
             echo "### voice"
             du -sh /tmp/out/voice/KoreFull 2>/dev/null
             ls -l /tmp/out/voice/KoreFull 2>/dev/null
-          } >> "$GITHUB_STEP_SUMMARY"
+            echo "### pip logs"
+            tail -6 /tmp/pip1.log 2>/dev/null
+            tail -10 /tmp/pip2.log 2>/dev/null
+            echo "### done"
+          } >> "$GITHUB_STEP_SUMMARY" || true
       - name: upload voice
         if: always()
         uses: actions/upload-artifact@v4
