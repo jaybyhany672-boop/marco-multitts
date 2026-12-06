@@ -40,20 +40,14 @@ jobs:
           for id in 10ar9f3NFSQfrfy1idQZWJwQyEJ7A7ktj 115MUzq7YkHQkzctu-peyiXPIde58nR12 13RkzA_Y-y_WSUkE2YBvqjLREX1JnX1zh 13Vjimk_12iW8l2zoCy40Gs3Fw7C-s1OF 15GOnPIotdWigXpmEZj3PX2GRbKZbDi86 19Qjdp5K3EznXBD_3PYjMF_jUqYfzE_Cf 19WsEU2xXmfMg-OYETX1GHtbbprIPnMUW 19a6PLCWUHySCimpSPySlizpP2ER10O9Y 1AVukuqK-X7OSzUAJOBk7gEJIslE4sQ5b 1B2Rx3NPBf_MLt2rSOV8SvzrxlgeRFTKW 1DVQGZwOKc7rdGuYtUPFKtniypZJczk7J 1E74R54OF43sjfxrc8t1StBv4dSIiiqFm 1EGFwEl7m23wLon-9qmgdyfN0xUNBLt_- 1GfUM0sBQAo9h8wzNRm7PDuvaHw108hf3 1H7WrqCvDcWIdc6WFR6D7uRVM8yiR8rCH 1IfKPegtAtMdpSzqu5awPJWPE59ngH_1t 1InM6NTP5mJY__eyoUGzUcQFB3vFkBobg 1IrmoHuJqzAgKdAiXqO_kYwhG879k55oV 1LIfRsQeNy7-TAGACJjfwwbTpoRDsCiic 1Ll8VojCrLCMnyADnX517XfO3wY6qusIM 1MFOa6NQ0emMBE0hEfvFL0tCQtbWEI6Wt 1PKgpt6Cx_ERWZeEqc-4_kWs2XjBtJ00S 1RD7-_ZwttJtIWLnpMgubSYXdUaKkcQcb 1T7S1QJ47Vjq35H-f7laS6YgOKD6GYjto 1TT3vTs-P1kCKm_9a0ds25zYuuJkltI1i 1ThpKR0alpasDOHUAPVBvm-UPmHYCUHFv 1Vqgr_sQKk-OibkYx5WtDyPcye5SeYej5 1VshuVKABPVq0i3j5a8iRpESrEc3_CM-F 1Xwy8WAo5HY0TVkTTBg3RMSD05vvAM_AQ 1ZeQzIGwns0wSXbG1_5sLX5lv3Mqgyi8d 1bmqEwf1wUPLANw86-uU1Dmks2HDXL5w6 1cGP2JVfClKYCIeqfpJRlsvlUlyMhU5fs 1caNO8AuxLVa3x-ocl9r-Xg-BhJQo7HQ6 1fcLwodUupCcLm0kAel2uPExrIqB3vhf4 1gN0UxqTOtzRXD9eqiSrfIJCGKU0YUosX 1gorQ9bsbDIrvvfcEI-hN0WAMXNsLO5vy 1hBwBfjGmsa2B41N37GnkQTnViIWatWjq 1nY40PX1tzeHcjyPIKzJOBrJxkjXUJM-R 1p9YIOxhpb0Pq3WuA60p5MNe7GSUEMMU2 1pxQMQAXdWSIvgoNc6ja2Bahm-lmJWTnH 1rNyIJC6eFSkIIK7dHrnZaiqfo2oW_dwI 1szBwkUr99r0of0lVEXzD_R2AFiNEJs0S 1t1lqc2zeRGkWfsZhVZdAl4OVf5gnOyI0 1t7ag27TdFfWmiscEgfoldKMHPNTjc-x4 1t_l18rdOfWNuBZPzN7j1FgzHSA__T1yq 1ui9xQw37dfYp7L0SaIp2g7CXx5PpyvoT 1upJsGtrQs4heZoVfzjcRpUa8v65HgWK- 1uxsWuw2XENlpVe2WlEYysUNV3H13cu0s 1w_GvZoe0ThLBUZuh1CtkW7gjqJ2FVyhw 1xHK7sIbAY6dc2MCZR9wdL1RLvCp8BNsq 1NGqnROKkWaaTWEX10iJSlFwEzhrixipX; do
             ok=0
             for try in 1 2 3; do
-              if gdown --id "$id" -O "/tmp/dl/$id.zip" >> /tmp/gdown.log 2>&1; then ok=1; break; fi
-              echo "RETRY $id try $try"; sleep 5
+              curl -sSL --retry 2 --retry-delay 3 -o "/tmp/dl/$id.zip" "https://drive.usercontent.google.com/download?id=$id&export=download&confirm=t" && [ "$(head -c 2 /tmp/dl/$id.zip)" = "PK" ] && ok=1 && break
+              echo "RETRY $id try $try"; sleep 3
             done
-            [ "$ok" = 1 ] || echo "FALLBACK_FAIL $id"
+            [ "$ok" = 1 ] || echo "DOWNLOAD_FAIL $id"
           done
-          echo "zips by id: $(ls -1 /tmp/dl/*.zip 2>/dev/null | wc -l)"
-          tail -6 /tmp/gdown.log
-          if [ "$(ls -1 /tmp/dl/*.zip 2>/dev/null | wc -l)" -lt 51 ]; then
-            echo "trying folder download as fallback"
-            gdown --folder 'https://drive.google.com/drive/folders/1K2cjfcSMYj-hG3s5U0DWwXEVWKroLCft' -O /tmp/dl/folder >> /tmp/gdown2.log 2>&1 || true
-            tail -8 /tmp/gdown2.log
-            echo "zips after folder: $(ls -1 /tmp/dl/*.zip /tmp/dl/folder/*.zip 2>/dev/null | wc -l)"
-          fi
-          for z in /tmp/dl/*.zip /tmp/dl/folder/*.zip; do [ -e "$z" ] || continue; unzip -o -q "$z" -d /tmp/kore || echo "UNZIP_FAIL $z"; done
+          echo "zips by curl: $(ls -1 /tmp/dl/*.zip 2>/dev/null | wc -l)"
+          du -sh /tmp/dl
+          for z in /tmp/dl/*.zip; do [ -e "$z" ] || continue; unzip -o -q "$z" -d /tmp/kore || echo "UNZIP_FAIL $z"; done
           echo "flac: $(ls -1 /tmp/kore/*.flac 2>/dev/null | wc -l) txt: $(ls -1 /tmp/kore/*.txt 2>/dev/null | wc -l)"
           du -sh /tmp/kore
       - name: corpus
@@ -103,8 +97,7 @@ jobs:
             echo "### zips and flac"
             echo "zips: $(ls -1 /tmp/dl/*.zip /tmp/dl/folder/*.zip 2>/dev/null | wc -l) flac: $(ls -1 /tmp/kore/*.flac 2>/dev/null | wc -l)"
             echo "### gdown log"
-            tail -12 /tmp/gdown.log 2>/dev/null
-            tail -8 /tmp/gdown2.log 2>/dev/null
+            ls -1 /tmp/dl 2>/dev/null | wc -l
             echo "### stage timeline"
             grep -E '^== [0-9]{2}:[0-9]{2} ' /tmp/train.log 2>/dev/null
             echo "### alignment"
