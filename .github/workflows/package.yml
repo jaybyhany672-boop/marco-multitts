@@ -1,0 +1,34 @@
+name: kore-package
+on: workflow_dispatch
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: download artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: kore-full-voice
+          run-id: 47640347621
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: /tmp/art
+      - name: pack
+        run: |
+          find /tmp/art -maxdepth 3 | head -30
+          V=$(find /tmp/art -type d -name KoreFull | head -1)
+          echo "voice dir: $V"
+          rm -rf /tmp/pack && mkdir -p /tmp/pack/KoreFull
+          for f in units.bin marks.bin models.bin audio.opa voice.info weights.txt phonesim.txt phones.txt context.txt layout.txt; do cp "$V/$f" /tmp/pack/KoreFull/ || echo "MISSING $f"; done
+          du -sh /tmp/pack
+          cd /tmp/pack && zip -qr /tmp/kore-full-voice.zip KoreFull
+          ls -l /tmp/kore-full-voice.zip
+      - name: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete kore-full --yes --repo "$GITHUB_REPOSITORY" || true
+          gh release create kore-full /tmp/kore-full-voice.zip --repo "$GITHUB_REPOSITORY" --title "Kore full voice" --notes "Premium Kore voice trained on 1026 clips, 8.8 hours"
+          echo "ASSET https://github.com/$GITHUB_REPOSITORY/releases/download/kore-full/kore-full-voice.zip"
