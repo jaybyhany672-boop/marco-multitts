@@ -39,17 +39,24 @@ jobs:
           ln -sfn "$GITHUB_WORKSPACE/f/lang/Arabic" /tmp/data/languages/Arabic
           cp -r /tmp/v/KoreFull /tmp/data/voices/KoreFull
           ls /tmp/data/voices
-      - name: synth variants
+      - name: synth measure publish
+        if: always()
         run: |
-          T=./f/build/rhvoice/b/src/test/RHVoice-test
+          set -o pipefail
+          SUM="$GITHUB_STEP_SUMMARY"
+          {
+          echo "## kore-w5 weights test"
+          } >> "$SUM"
+          T=$PWD/f/build/rhvoice/b/src/test/RHVoice-test
+          ls -l "$T" || echo "NO_TEST_BINARY"
           V=/tmp/data/voices/KoreFull
+          ls -l /tmp/data/languages/ /tmp/data/voices/ || true
           export RHVOICE_DATA_PATH=/tmp/data
           export RHVOICE_CONFIG_PATH=/tmp/data/labelcfg
           export LD_LIBRARY_PATH="$PWD/f/build/rhvoice/b/src/core"
           printf '%s\n' 'الْيَوْمَ صَبَاحٌ جَمِيلٌ فِي الْقَاهِرَةِ، وَالشَّمْسُ تُضِيءُ عَلَى النِّيلِ. هَذَا نَصٌّ جَدِيدٌ.' > /tmp/say.txt
           printf '%s\n' 'فِي. مِنْ. عَلَى. إِلَى. مَا. لَا. قَدْ. بَعْدَ. قَبْلَ. هَذَا. الْبَيْتُ فِي مِصْرَ.' > /tmp/short.txt
-          ls -l /tmp/data/languages/ /tmp/data/voices/ | head -8
-          mkdir -p /tmp/out4
+          rm -rf /tmp/out4; mkdir -p /tmp/out4 /tmp/pub
           cp "$V/weights.txt" /tmp/weights.orig
           run_one() { # $1 name $2 max_cands $3 join $4 join_base_edge
             cp /tmp/weights.orig "$V/weights.txt"
@@ -57,23 +64,21 @@ jobs:
             sed -i "s/^max_cands .*/max_cands $2/" "$V/weights.txt"
             sed -i "s/^join .*/join $3/" "$V/weights.txt"
             sed -i "s/^join_base_edge .*/join_base_edge $4/" "$V/weights.txt"
-            echo "--- $1"; cat "$V/weights.txt"
+            echo "=== $1" >> "$SUM"
             for txt in say short; do
               "$T" -p KoreFull -i /tmp/$txt.txt -o "/tmp/out4/${txt}_$1.wav" -R 24000 > "/tmp/out4/${txt}_$1.log" 2>&1
-              echo "EXIT_${txt}_$1=$?"; tail -2 "/tmp/out4/${txt}_$1.log"
+              echo "EXIT_${txt}_$1=$? size=$(stat -c%s "/tmp/out4/${txt}_$1.wav" 2>/dev/null || echo 0)" | tee -a "$SUM"
+              tail -2 "/tmp/out4/${txt}_$1.log" >> "$SUM" || true
             done
-            ls -l /tmp/out4/${txt}_$1.wav || true
           }
           run_one v1_base 60 1.5 3
           run_one v2_c120_j08 120 0.8 3
           run_one v3_c150_j05 150 0.5 3
           run_one v4_c120_j08_edge2 120 0.8 2
           cp /tmp/weights.orig "$V/weights.txt"
-          cd /tmp/out4 && md5sum *.wav
-      - name: measure
-        run: |
-          python3 - <<'PY' | tee /tmp/out4/metrics.txt
-          import subprocess, numpy as np, glob, os, json
+          ls -l /tmp/out4/*.wav 2>/dev/null | wc -l | tee -a "$SUM"
+          python3 - <<'PY' 2>&1 | tee /tmp/out4/metrics.txt
+          import subprocess, numpy as np, glob, os
           SR=24000
           BANDS=[50,63,80,100,125,160,200,250,315,400,500,630,800,1000,1250,1600,2000,2500,3150,4000,5000,6300,8000,10000,11300]
           def dec(p):
@@ -88,8 +93,8 @@ jobs:
                   ac=np.correlate(s,s,'full')[n-1:]; lo,hi=int(SR/400),int(SR/60)
                   k=lo+int(np.argmax(ac[lo:hi])); r=ac[k]/ac[0]
                   if r>0.2: f0.append(SR/k); hn.append(10*np.log10(max(r,1e-6)/(1-max(r,1e-6))))
-              S=np.array(S); fr=np.fft.rfftfreq(n,1.0/SR); tot=np.mean(np.abs(S),axis=0).sum()
-              A=np.mean(np.abs(S),axis=0)
+              S=np.array(S); fr=np.fft.rfftfreq(n,1.0/SR)
+              A=np.mean(np.abs(S),axis=0); tot=A.sum()
               bands=[round(float(10*np.log10(A[(fr>=fc/1.122)&(fr<fc*1.122)].sum()/tot+1e-12)),2) for fc in BANDS]
               flux=float(np.mean(np.abs(np.diff(S,axis=0))))
               hf=float(np.mean([b for fc,b in zip(BANDS,bands) if fc>=5000]))
@@ -99,7 +104,7 @@ jobs:
           print('BANDS', BANDS)
           rows=[stats(p) for p in sorted(glob.glob('/tmp/out4/*.wav'))]
           for r in rows:
-              print('%-20s sec=%s rms=%s f0=%s hnr=%s flux=%s hf_mean=%s' % (r['file'],r['sec'],r['rms'],r['f0'],r['hnr'],r['flux'],r['hf_mean']))
+              print('%-22s sec=%s rms=%s f0=%s hnr=%s flux=%s hf=%s' % (r['file'],r['sec'],r['rms'],r['f0'],r['hnr'],r['flux'],r['hf_mean']))
           for pref in ('say','short'):
               base=[r for r in rows if r['file'].startswith(pref+'_v1')]
               if base:
@@ -107,15 +112,22 @@ jobs:
                   for r in rows:
                       if not r['file'].startswith(pref+'_'): continue
                       print('%-24s banddiff %s' % (r['file'], ' '.join('%+.1f'%(r['bands'][i]-b[i]) for i in range(len(b)))))
+          print('NO_WAV' if not rows else 'OK %d' % len(rows))
           PY
-      - name: publish
-        if: always()
-        run: |
-          mkdir -p /tmp/pub /tmp/out4 && cd /tmp/out4
-          for f in *.wav; do [ -s "$f" ] && ffmpeg -y -loglevel error -i "$f" -codec:a libmp3lame -b:a 128k -ar 24000 -ac 1 "/tmp/pub/${f%.wav}.mp3"; done
-          cp metrics.txt /tmp/pub/ 2>/dev/null || true
-          cp weights.orig /tmp/pub/weights-original.txt 2>/dev/null || true
+          cp /tmp/out4/metrics.txt /tmp/pub/ 2>/dev/null || true
+          for f in /tmp/out4/*.wav; do [ -s "$f" ] && ffmpeg -y -loglevel error -i "$f" -codec:a libmp3lame -b:a 128k -ar 24000 -ac 1 "/tmp/pub/$(basename ${f%.wav}).mp3"; done
+          cp /tmp/weights.orig /tmp/pub/weights-original.txt
           ls -l /tmp/pub
+          { echo '```'; cat /tmp/out4/metrics.txt 2>/dev/null || echo no-metrics; echo '```'; } >> "$SUM"
           gh release delete kore-w5 --yes --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 || true
-          gh release create kore-w5 /tmp/pub/* --repo "$GITHUB_REPOSITORY" --title "Kore weights test" --notes "Same voice, weights.txt only: baseline (60/1.5) / 120+0.8 / 150+0.5 / 120+0.8+edge2. Two texts each: a sentence and short function words." || echo RELEASE_FAIL
-          echo "url: https://github.com/$GITHUB_REPOSITORY/releases/tag/kore-w5"
+          gh release create kore-w5 /tmp/pub/* --repo "$GITHUB_REPOSITORY" --title "Kore weights test" --notes "weights.txt only: baseline / 120+0.8 / 150+0.5 / 120+0.8+edge2. Two texts each." || echo RELEASE_FAIL | tee -a "$SUM"
+          echo "url: https://github.com/$GITHUB_REPOSITORY/releases/tag/kore-w5" | tee -a "$SUM"
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: w5-out
+          path: |
+            /tmp/out4
+            /tmp/pub
+          if-no-files-found: warn
