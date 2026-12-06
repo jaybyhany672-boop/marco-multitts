@@ -1,0 +1,149 @@
+name: kore-reenc
+on: workflow_dispatch
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      contents: write
+    steps:
+      - name: python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake g++ make git pkg-config espeak-ng unzip
+          mkdir -p /tmp/bin
+          printf '#!/bin/sh\nexec /usr/bin/cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "$@"\n' > /tmp/bin/cmake
+          chmod +x /tmp/bin/cmake
+          export PATH=/tmp/bin:$PATH
+          python3 -V
+          python3 -m pip install -q --upgrade pip wheel > /tmp/pip0.log 2>&1; echo "PIP0_EXIT=$?"
+          python3 -m pip install -q "setuptools<81" >> /tmp/pip0.log 2>&1; echo "SETUPTOOLS_EXIT=$?"
+          python3 -c "import pkg_resources; print('PKGRES_OK')" || python3 -m pip install -q "setuptools==69.5.1"
+          python3 -m pip install -q numpy scipy scikit-learn numba soundfile soxr pyworld pysptk onnxruntime gdown > /tmp/pip1.log 2>&1; echo "PIP1_EXIT=$?"; tail -8 /tmp/pip1.log
+          python3 - <<'PY'
+          import importlib
+          for m in ["numpy","scipy","sklearn","numba","soundfile","soxr","onnxruntime","gdown","pyworld","pysptk"]:
+              try:
+                  importlib.import_module(m); print("DEP_OK", m)
+              except Exception as e:
+                  print("DEP_MISSING", m, type(e).__name__, str(e)[:200])
+          PY
+      - name: engine
+        run: |
+          export PATH=/tmp/bin:$PATH
+          git clone -q --depth 1 https://github.com/riadassoum/Fasih.git f
+          cd f && bash unit/build_engine.sh > /tmp/engine.log 2>&1; echo "ENGINE_EXIT=$?"; tail -3 /tmp/engine.log
+          ls -l build/rhvoice/b/src/utils/RHVoice-make-hts-labels
+      - name: drive download
+        run: |
+          mkdir -p /tmp/dl /tmp/kore
+          for id in 10ar9f3NFSQfrfy1idQZWJwQyEJ7A7ktj 115MUzq7YkHQkzctu-peyiXPIde58nR12 13RkzA_Y-y_WSUkE2YBvqjLREX1JnX1zh 13Vjimk_12iW8l2zoCy40Gs3Fw7C-s1OF 15GOnPIotdWigXpmEZj3PX2GRbKZbDi86 19Qjdp5K3EznXBD_3PYjMF_jUqYfzE_Cf 19WsEU2xXmfMg-OYETX1GHtbbprIPnMUW 19a6PLCWUHySCimpSPySlizpP2ER10O9Y 1AVukuqK-X7OSzUAJOBk7gEJIslE4sQ5b 1B2Rx3NPBf_MLt2rSOV8SvzrxlgeRFTKW 1DVQGZwOKc7rdGuYtUPFKtniypZJczk7J 1E74R54OF43sjfxrc8t1StBv4dSIiiqFm 1EGFwEl7m23wLon-9qmgdyfN0xUNBLt_- 1GfUM0sBQAo9h8wzNRm7PDuvaHw108hf3 1H7WrqCvDcWIdc6WFR6D7uRVM8yiR8rCH 1IfKPegtAtMdpSzqu5awPJWPE59ngH_1t 1InM6NTP5mJY__eyoUGzUcQFB3vFkBobg 1IrmoHuJqzAgKdAiXqO_kYwhG879k55oV 1LIfRsQeNy7-TAGACJjfwwbTpoRDsCiic 1Ll8VojCrLCMnyADnX517XfO3wY6qusIM 1MFOa6NQ0emMBE0hEfvFL0tCQtbWEI6Wt 1PKgpt6Cx_ERWZeEqc-4_kWs2XjBtJ00S 1RD7-_ZwttJtIWLnpMgubSYXdUaKkcQcb 1T7S1QJ47Vjq35H-f7laS6YgOKD6GYjto 1TT3vTs-P1kCKm_9a0ds25zYuuJkltI1i 1ThpKR0alpasDOHUAPVBvm-UPmHYCUHFv 1Vqgr_sQKk-OibkYx5WtDyPcye5SeYej5 1VshuVKABPVq0i3j5a8iRpESrEc3_CM-F 1Xwy8WAo5HY0TVkTTBg3RMSD05vvAM_AQ 1ZeQzIGwns0wSXbG1_5sLX5lv3Mqgyi8d 1bmqEwf1wUPLANw86-uU1Dmks2HDXL5w6 1cGP2JVfClKYCIeqfpJRlsvlUlyMhU5fs 1caNO8AuxLVa3x-ocl9r-Xg-BhJQo7HQ6 1fcLwodUupCcLm0kAel2uPExrIqB3vhf4 1gN0UxqTOtzRXD9eqiSrfIJCGKU0YUosX 1gorQ9bsbDIrvvfcEI-hN0WAMXNsLO5vy 1hBwBfjGmsa2B41N37GnkQTnViIWatWjq 1nY40PX1tzeHcjyPIKzJOBrJxkjXUJM-R 1p9YIOxhpb0Pq3WuA60p5MNe7GSUEMMU2 1pxQMQAXdWSIvgoNc6ja2Bahm-lmJWTnH 1rNyIJC6eFSkIIK7dHrnZaiqfo2oW_dwI 1szBwkUr99r0of0lVEXzD_R2AFiNEJs0S 1t1lqc2zeRGkWfsZhVZdAl4OVf5gnOyI0 1t7ag27TdFfWmiscEgfoldKMHPNTjc-x4 1t_l18rdOfWNuBZPzN7j1FgzHSA__T1yq 1ui9xQw37dfYp7L0SaIp2g7CXx5PpyvoT 1upJsGtrQs4heZoVfzjcRpUa8v65HgWK- 1uxsWuw2XENlpVe2WlEYysUNV3H13cu0s 1w_GvZoe0ThLBUZuh1CtkW7gjqJ2FVyhw 1xHK7sIbAY6dc2MCZR9wdL1RLvCp8BNsq 1NGqnROKkWaaTWEX10iJSlFwEzhrixipX; do
+            ok=0
+            for try in 1 2 3; do
+              curl -sSL --retry 2 --retry-delay 3 -o "/tmp/dl/$id.zip" "https://drive.usercontent.google.com/download?id=$id&export=download&confirm=t" && [ "$(head -c 2 /tmp/dl/$id.zip)" = "PK" ] && ok=1 && break
+              echo "RETRY $id try $try"; sleep 3
+            done
+            [ "$ok" = 1 ] || echo "DOWNLOAD_FAIL $id"
+          done
+          echo "zips by curl: $(ls -1 /tmp/dl/*.zip 2>/dev/null | wc -l)"
+          du -sh /tmp/dl
+          for z in /tmp/dl/*.zip; do [ -e "$z" ] || continue; unzip -o -q "$z" -d /tmp/kore || echo "UNZIP_FAIL $z"; done
+          echo "flac: $(ls -1 /tmp/kore/*.flac 2>/dev/null | wc -l) txt: $(ls -1 /tmp/kore/*.txt 2>/dev/null | wc -l)"
+          du -sh /tmp/kore
+      - name: corpus
+        run: |
+          echo 'IyEvdXNyL2Jpbi9lbnYgcHl0aG9uMwoiIiJCdWlsZCBhIEZhc2loIHByZW1pdW0gY29ycHVzIGZyb20gY2xpcF9YWFhYLihmbGFjfHdhdikgKyBjbGlwX1hYWFgudHh0IHBhaXJzLgoKVXNhZ2U6IGJ1aWxkX2tvcmVfY29ycHVzLnB5IFNSQ19ESVIgT1VUX0RJUiBbTUFYX0NIQVJTXQoKV3JpdGVzIE9VVF9ESVIvbWV0YWRhdGEuY3N2ICgiaWR8dGV4dCIgcGVyIGxpbmUpIGFuZCBPVVRfRElSL3dhdnMvSUQud2F2Cihtb25vIDI0IGtIeiBQQ00xNiwgc2lsZW5jZSB0cmltbWVkKS4gUHJpbnRzIGEgSlNPTiBzdW1tYXJ5LgoiIiIKaW1wb3J0IGdsb2IKaW1wb3J0IGpzb24KaW1wb3J0IG9zCmltcG9ydCBzeXMKCmltcG9ydCBudW1weSBhcyBucAppbXBvcnQgc291bmRmaWxlIGFzIHNmCmltcG9ydCBzb3hyCgpTUkMgPSBzeXMuYXJndlsxXQpPVVQgPSBzeXMuYXJndlsyXQpNQVhDSCA9IGludChzeXMuYXJndlszXSkgaWYgbGVuKHN5cy5hcmd2KSA+IDMgZWxzZSA2MDAKCm9zLm1ha2VkaXJzKG9zLnBhdGguam9pbihPVVQsICJ3YXZzIiksIGV4aXN0X29rPVRydWUpCgoKZGVmIHRyaW0oeCwgc3IsIHRocmVzaD0wLjAwNCwgcGFkPTAuMDUpOgogICAgaWR4ID0gbnAud2hlcmUobnAuYWJzKHgpID4gdGhyZXNoKVswXQogICAgaWYgbGVuKGlkeCkgPT0gMDoKICAgICAgICByZXR1cm4geAogICAgYSA9IG1heCgwLCBpZHhbMF0gLSBpbnQocGFkICogc3IpKQogICAgYiA9IG1pbihsZW4oeCksIGlkeFstMV0gKyBpbnQocGFkICogc3IpICsgMSkKICAgIHJldHVybiB4W2E6Yl0KCgptZXRhID0gW10Kc2tpcHBlZCA9IFtdCmR1ciA9IDAuMApmb3IgZiBpbiBzb3J0ZWQoZ2xvYi5nbG9iKG9zLnBhdGguam9pbihTUkMsICJjbGlwXyoiKSkpOgogICAgbG93ID0gZi5sb3dlcigpCiAgICBpZiBub3QgbG93LmVuZHN3aXRoKCgiLmZsYWMiLCAiLndhdiIpKToKICAgICAgICBjb250aW51ZQogICAgY2lkID0gb3MucGF0aC5iYXNlbmFtZShmKS5yc3BsaXQoIi4iLCAxKVswXQogICAgdHAgPSBvcy5wYXRoLmpvaW4oU1JDLCBjaWQgKyAiLnR4dCIpCiAgICBpZiBub3Qgb3MucGF0aC5leGlzdHModHApOgogICAgICAgIHNraXBwZWQuYXBwZW5kKChjaWQsICJub190ZXh0IikpCiAgICAgICAgY29udGludWUKICAgIHRleHQgPSAiICIuam9pbihvcGVuKHRwLCBlbmNvZGluZz0idXRmLTgiKS5yZWFkKCkuc3BsaXQoKSkKICAgIGlmIG5vdCB0ZXh0OgogICAgICAgIHNraXBwZWQuYXBwZW5kKChjaWQsICJlbXB0eV90ZXh0IikpCiAgICAgICAgY29udGludWUKICAgIGlmIGxlbih0ZXh0KSA+IE1BWENIOgogICAgICAgIHNraXBwZWQuYXBwZW5kKChjaWQsICJ0ZXh0X3Rvb19sb25nOiVkIiAlIGxlbih0ZXh0KSkpCiAgICAgICAgY29udGludWUKICAgIHgsIHNyID0gc2YucmVhZChmLCBhbHdheXNfMmQ9RmFsc2UpCiAgICBpZiBnZXRhdHRyKHgsICJuZGltIiwgMSkgPiAxOgogICAgICAgIHggPSB4Lm1lYW4oYXhpcz0xKQogICAgaWYgc3IgIT0gMjQwMDA6CiAgICAgICAgeCA9IHNveHIucmVzYW1wbGUoeCwgc3IsIDI0MDAwLCAiVkhRIikKICAgIHggPSB0cmltKHgsIDI0MDAwKQogICAgaWYgbGVuKHgpIC8gMjQwMDAuMCA8IDEuMDoKICAgICAgICBza2lwcGVkLmFwcGVuZCgoY2lkLCAidG9vX3Nob3J0IikpCiAgICAgICAgY29udGludWUKICAgIHNmLndyaXRlKG9zLnBhdGguam9pbihPVVQsICJ3YXZzIiwgY2lkICsgIi53YXYiKSwgeC5hc3R5cGUoImZsb2F0MzIiKSwgMjQwMDAsIHN1YnR5cGU9IlBDTV8xNiIpCiAgICBtZXRhLmFwcGVuZChjaWQgKyAifCIgKyB0ZXh0KQogICAgZHVyICs9IGxlbih4KSAvIDI0MDAwLjAKCndpdGggb3Blbihvcy5wYXRoLmpvaW4oT1VULCAibWV0YWRhdGEuY3N2IiksICJ3IiwgZW5jb2Rpbmc9InV0Zi04IikgYXMgZmg6CiAgICBmaC53cml0ZSgiXG4iLmpvaW4obWV0YSkgKyAiXG4iKQoKcHJpbnQoanNvbi5kdW1wcyh7CiAgICAiY2xpcHMiOiBsZW4obWV0YSksCiAgICAibWludXRlcyI6IHJvdW5kKGR1ciAvIDYwLjAsIDIpLAogICAgImF2Z19zZWMiOiByb3VuZChkdXIgLyBsZW4obWV0YSksIDEpIGlmIG1ldGEgZWxzZSAwLAogICAgInNraXBwZWQiOiBza2lwcGVkLAp9LCBlbnN1cmVfYXNjaWk9RmFsc2UpKQo=' | base64 -d > /tmp/mk.py
+          python3 /tmp/mk.py /tmp/kore /tmp/corpus 600 > /tmp/corpus.log 2>&1
+          echo "CORPUS_EXIT=$?"
+          cat /tmp/corpus.log
+          wc -l /tmp/corpus/metadata.csv
+      - name: restore work dir
+        uses: actions/cache@v4
+        with:
+          path: /tmp/out
+          key: kore-out-${{ github.run_id }}
+          restore-keys: |
+            kore-out-
+      - name: train
+        run: |
+          export PATH=/tmp/bin:$PATH
+          cd f
+          V=/tmp/out/voice/KoreFull
+          rm -f "$V/audio.opa" "$V/audio.pcm" "$V/units.bin" "$V/marks.bin" "$V/models.bin" || true
+          echo "encode settings: OPUS_KBPS=96 OPUS_MODE=voice SIBILANT_BOOST_DB=2"
+          /usr/bin/time -f 'WALL %e s' bash -c 'WORKERS=4 OPUS_KBPS=96 OPUS_MODE=voice SIBILANT_BOOST_DB=2 bash train_premium_voice.sh KoreFull /tmp/corpus /tmp/out Arabic male' > /tmp/train.log 2>&1
+          echo "TRAIN_EXIT=$?"
+          grep -E '^== |units |audio compression|Opus' /tmp/train.log | tail -15
+          tail -20 /tmp/train.log
+          ls -l "$V" || true
+          du -sh "$V" || true
+      - name: sample from new text
+        if: always()
+        run: |
+          V=/tmp/out/voice/KoreFull
+          if [ -s "$V/units.bin" ]; then
+            cp -r "$V" /tmp/out/data/voices/KoreFull
+            printf '%s\n' 'الْيَوْمَ صَبَاحٌ جَمِيلٌ فِي الْقَاهِرَةِ، وَالشَّمْسُ تُضِيءُ عَلَى النِّيلِ. هَذَا نَصٌّ جَدِيدٌ لَمْ يَكُنْ فِي مَدْرَجَةِ التَّدْرِيبِ.' > /tmp/say.txt
+            RHVOICE_DATA_PATH=/tmp/out/data RHVOICE_CONFIG_PATH=/tmp/out/labelcfg LD_LIBRARY_PATH=$PWD/build/rhvoice/b/src/core ./build/rhvoice/b/src/test/RHVoice-test -p KoreFull -i /tmp/say.txt -o /tmp/sample.wav -R 24000 > /tmp/say.log 2>&1
+            echo "SAY_EXIT=$?"
+            tail -3 /tmp/say.log
+            ls -l /tmp/sample.wav
+          else
+            echo "no voice to synthesize"
+          fi
+      - name: report
+        if: always()
+        run: |
+          {
+            echo "## Kore full training"
+            echo "python: $(python3 -V 2>&1)"
+            echo "### corpus"
+            tail -3 /tmp/corpus.log 2>/dev/null
+            echo "### zips and flac"
+            echo "zips: $(ls -1 /tmp/dl/*.zip /tmp/dl/folder/*.zip 2>/dev/null | wc -l) flac: $(ls -1 /tmp/kore/*.flac 2>/dev/null | wc -l)"
+            echo "### gdown log"
+            ls -1 /tmp/dl 2>/dev/null | wc -l
+            echo "### stage timeline"
+            grep -E '^== [0-9]{2}:[0-9]{2} ' /tmp/train.log 2>/dev/null
+            echo "### alignment"
+            grep -E 'iter iter=|final' /tmp/train.log 2>/dev/null | tail -10
+            echo "### train tail"
+            tail -20 /tmp/train.log 2>/dev/null
+            echo "### voice"
+            du -sh /tmp/out/voice/KoreFull 2>/dev/null
+            ls -l /tmp/out/voice/KoreFull 2>/dev/null
+            echo "### pip logs"
+            tail -6 /tmp/pip1.log 2>/dev/null
+            tail -10 /tmp/pip2.log 2>/dev/null
+            echo "### done"
+          } >> "$GITHUB_STEP_SUMMARY" || true
+      - name: upload voice
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kore-reenc-voice
+          path: |
+            /tmp/out/voice/KoreFull
+            /tmp/sample.wav
+          if-no-files-found: ignore
+      - name: release asset
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          V=/tmp/out/voice/KoreFull
+          if [ -s "$V/units.bin" ]; then
+            rm -rf /tmp/pack && mkdir -p /tmp/pack/KoreFull
+            cp "$V"/units.bin "$V"/marks.bin "$V"/models.bin "$V"/audio.opa "$V"/voice.info "$V"/weights.txt "$V"/phonesim.txt "$V"/phones.txt "$V"/context.txt "$V"/layout.txt /tmp/pack/KoreFull/ 2>/dev/null || true
+            cd /tmp/pack && zip -qr /tmp/kore-reenc-voice.zip KoreFull && ls -l /tmp/kore-reenc-voice.zip
+            if [ -f /tmp/sample.wav ]; then zip -qj /tmp/kore-reenc-voice.zip /tmp/sample.wav; fi
+            gh release delete kore-reenc --yes --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 || true
+            gh release create kore-reenc /tmp/kore-reenc-voice.zip --repo "$GITHUB_REPOSITORY" --title "Kore full voice" --notes "Premium Kore voice trained on 1026 clips" || echo "RELEASE_FAIL"
+            echo "asset url: https://github.com/$GITHUB_REPOSITORY/releases/download/kore-reenc/kore-reenc-voice.zip"
+          else
+            echo "no voice to package"
+          fi
