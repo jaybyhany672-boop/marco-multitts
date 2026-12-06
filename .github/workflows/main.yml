@@ -4,6 +4,8 @@ jobs:
   train:
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    permissions:
+      contents: write
     steps:
       - name: python 3.11
         uses: actions/setup-python@v5
@@ -123,3 +125,20 @@ jobs:
             /tmp/out/voice/KoreFull
             /tmp/sample.wav
           if-no-files-found: ignore
+      - name: release asset
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          V=/tmp/out/voice/KoreFull
+          if [ -s "$V/units.bin" ]; then
+            rm -rf /tmp/pack && mkdir -p /tmp/pack/KoreFull
+            cp "$V"/units.bin "$V"/marks.bin "$V"/models.bin "$V"/audio.opa "$V"/voice.info "$V"/weights.txt "$V"/phonesim.txt "$V"/phones.txt "$V"/context.txt "$V"/layout.txt /tmp/pack/KoreFull/ 2>/dev/null || true
+            cd /tmp/pack && zip -qr /tmp/kore-full-voice.zip KoreFull && ls -l /tmp/kore-full-voice.zip
+            if [ -f /tmp/sample.wav ]; then zip -qj /tmp/kore-full-voice.zip /tmp/sample.wav; fi
+            gh release delete kore-full --yes --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 || true
+            gh release create kore-full /tmp/kore-full-voice.zip --repo "$GITHUB_REPOSITORY" --title "Kore full voice" --notes "Premium Kore voice trained on 1026 clips" || echo "RELEASE_FAIL"
+            echo "asset url: https://github.com/$GITHUB_REPOSITORY/releases/download/kore-full/kore-full-voice.zip"
+          else
+            echo "no voice to package"
+          fi
