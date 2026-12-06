@@ -1,0 +1,120 @@
+name: kore-w5
+on: workflow_dispatch
+jobs:
+  w5:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    steps:
+      - name: python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake g++ make git pkg-config espeak-ng unzip ffmpeg
+          mkdir -p /tmp/bin
+          printf '#!/bin/sh\nexec /usr/bin/cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "$@"\n' > /tmp/bin/cmake
+          chmod +x /tmp/bin/cmake
+          export PATH=/tmp/bin:$PATH
+          python3 -m pip install -q --upgrade pip wheel
+          python3 -m pip install -q "setuptools<81"
+          python3 -m pip install -q numpy scipy soundfile soxr
+          python3 -c "import numpy, scipy, soundfile; print('DEPS_OK')"
+      - name: engine
+        run: |
+          export PATH=/tmp/bin:$PATH
+          git clone -q --depth 1 https://github.com/riadassoum/Fasih.git f
+          cd f && bash unit/build_engine.sh > /tmp/engine.log 2>&1; echo "ENGINE_EXIT=$?"; tail -3 /tmp/engine.log
+          ls -l build/rhvoice/b/src/test/RHVoice-test
+      - name: voice
+        run: |
+          mkdir -p /tmp/v
+          curl -sSL --retry 3 -o /tmp/v/voice.zip https://github.com/jaybyhany672-boop/marco-multitts/releases/download/kore-full-female/kore-full-voice-female.zip
+          cd /tmp/v && unzip -q voice.zip && ls -l /tmp/v/KoreFull | head
+          cat /tmp/v/KoreFull/weights.txt
+          mkdir -p /tmp/data/languages /tmp/data/voices /tmp/data/labelcfg
+          ln -sfn "$PWD/f/lang/Arabic" /tmp/data/languages/Arabic
+          cp -r /tmp/v/KoreFull /tmp/data/voices/KoreFull
+          ls /tmp/data/voices
+      - name: synth variants
+        run: |
+          T=./f/build/rhvoice/b/src/test/RHVoice-test
+          V=/tmp/data/voices/KoreFull
+          export RHVOICE_DATA_PATH=/tmp/data
+          export RHVOICE_CONFIG_PATH=/tmp/data/labelcfg
+          export LD_LIBRARY_PATH="$PWD/f/build/rhvoice/b/src/core"
+          printf '%s\n' 'الْيَوْمَ صَبَاحٌ جَمِيلٌ فِي الْقَاهِرَةِ، وَالشَّمْسُ تُضِيءُ عَلَى النِّيلِ. هَذَا نَصٌّ جَدِيدٌ.' > /tmp/say.txt
+          printf '%s\n' 'فِي. مِنْ. عَلَى. إِلَى. مَا. لَا. قَدْ. بَعْدَ. قَبْلَ. هَذَا. الْبَيْتُ فِي مِصْرَ.' > /tmp/short.txt
+          mkdir -p /tmp/out4
+          cp "$V/weights.txt" /tmp/weights.orig
+          run_one() { # $1 name $2 max_cands $3 join $4 join_base_edge
+            cp /tmp/weights.orig "$V/weights.txt"
+            sed -i "s/^vocoder .*/vocoder 0/" "$V/weights.txt"
+            sed -i "s/^max_cands .*/max_cands $2/" "$V/weights.txt"
+            sed -i "s/^join .*/join $3/" "$V/weights.txt"
+            sed -i "s/^join_base_edge .*/join_base_edge $4/" "$V/weights.txt"
+            echo "--- $1"; cat "$V/weights.txt"
+            for txt in say short; do
+              "$T" -p KoreFull -i /tmp/$txt.txt -o "/tmp/out4/${txt}_$1.wav" -R 24000 > "/tmp/out4/${txt}_$1.log" 2>&1
+              echo "EXIT_${txt}_$1=$?"; tail -2 "/tmp/out4/${txt}_$1.log"
+            done
+            ls -l /tmp/out4/${txt}_$1.wav || true
+          }
+          run_one v1_base 60 1.5 3
+          run_one v2_c120_j08 120 0.8 3
+          run_one v3_c150_j05 150 0.5 3
+          run_one v4_c120_j08_edge2 120 0.8 2
+          cp /tmp/weights.orig "$V/weights.txt"
+          cd /tmp/out4 && md5sum *.wav
+      - name: measure
+        run: |
+          python3 - <<'PY' | tee /tmp/out4/metrics.txt
+          import subprocess, numpy as np, glob, os, json
+          SR=24000
+          BANDS=[50,63,80,100,125,160,200,250,315,400,500,630,800,1000,1250,1600,2000,2500,3150,4000,5000,6300,8000,10000,11300]
+          def dec(p):
+              r=subprocess.run(['ffmpeg','-v','error','-i',p,'-ac','1','-ar',str(SR),'-f','s16le','-'],capture_output=True)
+              return np.frombuffer(r.stdout,dtype='<i2').astype('float32')/32768.0
+          def stats(p):
+              x=dec(p); n=1024; h=512; S=[]; f0=[]; hn=[]
+              for i in range(0,max(1,len(x)-n),h):
+                  s=x[i:i+n]
+                  if np.sqrt((s**2).mean())<0.01: continue
+                  s=s-s.mean(); S.append(10*np.log10(np.abs(np.fft.rfft(s*np.hanning(n)))**2+1e-12))
+                  ac=np.correlate(s,s,'full')[n-1:]; lo,hi=int(SR/400),int(SR/60)
+                  k=lo+int(np.argmax(ac[lo:hi])); r=ac[k]/ac[0]
+                  if r>0.2: f0.append(SR/k); hn.append(10*np.log10(max(r,1e-6)/(1-max(r,1e-6))))
+              S=np.array(S); fr=np.fft.rfftfreq(n,1.0/SR); tot=np.mean(np.abs(S),axis=0).sum()
+              A=np.mean(np.abs(S),axis=0)
+              bands=[round(float(10*np.log10(A[(fr>=fc/1.122)&(fr<fc*1.122)].sum()/tot+1e-12)),2) for fc in BANDS]
+              flux=float(np.mean(np.abs(np.diff(S,axis=0))))
+              hf=float(np.mean([b for fc,b in zip(BANDS,bands) if fc>=5000]))
+              return dict(file=os.path.basename(p), sec=round(len(x)/SR,2), rms=round(float(20*np.log10(np.sqrt((x**2).mean())+1e-12)),2),
+                          f0=round(float(np.median(f0)),1) if f0 else None, hnr=round(float(np.median(hn)),1) if hn else None,
+                          flux=round(flux,2), hf_mean=round(hf,2), bands=bands)
+          print('BANDS', BANDS)
+          rows=[stats(p) for p in sorted(glob.glob('/tmp/out4/*.wav'))]
+          for r in rows:
+              print('%-20s sec=%s rms=%s f0=%s hnr=%s flux=%s hf_mean=%s' % (r['file'],r['sec'],r['rms'],r['f0'],r['hnr'],r['flux'],r['hf_mean']))
+          for pref in ('say','short'):
+              base=[r for r in rows if r['file'].startswith(pref+'_v1')]
+              if base:
+                  b=base[0]['bands']
+                  for r in rows:
+                      if not r['file'].startswith(pref+'_'): continue
+                      print('%-24s banddiff %s' % (r['file'], ' '.join('%+.1f'%(r['bands'][i]-b[i]) for i in range(len(b)))))
+          PY
+      - name: publish
+        if: always()
+        run: |
+          mkdir -p /tmp/pub /tmp/out4 && cd /tmp/out4
+          for f in *.wav; do [ -s "$f" ] && ffmpeg -y -loglevel error -i "$f" -codec:a libmp3lame -b:a 128k -ar 24000 -ac 1 "/tmp/pub/${f%.wav}.mp3"; done
+          cp metrics.txt /tmp/pub/ 2>/dev/null || true
+          cp weights.orig /tmp/pub/weights-original.txt 2>/dev/null || true
+          ls -l /tmp/pub
+          gh release delete kore-w5 --yes --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 || true
+          gh release create kore-w5 /tmp/pub/* --repo "$GITHUB_REPOSITORY" --title "Kore weights test" --notes "Same voice, weights.txt only: baseline (60/1.5) / 120+0.8 / 150+0.5 / 120+0.8+edge2. Two texts each: a sentence and short function words." || echo RELEASE_FAIL
+          echo "url: https://github.com/$GITHUB_REPOSITORY/releases/tag/kore-w5"
