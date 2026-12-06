@@ -18,7 +18,9 @@ jobs:
           chmod +x /tmp/bin/cmake
           export PATH=/tmp/bin:$PATH
           python3 -V
-          python3 -m pip install -q --upgrade pip wheel setuptools > /tmp/pip0.log 2>&1; echo "PIP0_EXIT=$?"
+          python3 -m pip install -q --upgrade pip wheel > /tmp/pip0.log 2>&1; echo "PIP0_EXIT=$?"
+          python3 -m pip install -q "setuptools<81" >> /tmp/pip0.log 2>&1; echo "SETUPTOOLS_EXIT=$?"
+          python3 -c "import pkg_resources; print('PKGRES_OK')" || python3 -m pip install -q "setuptools==69.5.1"
           python3 -m pip install -q numpy scipy scikit-learn numba soundfile soxr pyworld pysptk onnxruntime gdown > /tmp/pip1.log 2>&1; echo "PIP1_EXIT=$?"; tail -8 /tmp/pip1.log
           python3 - <<'PY'
           import importlib
