@@ -9,7 +9,9 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq cmake g++ make git pkg-config
+          python3 -V
           python3 -m pip install -q numpy scipy scikit-learn numba soundfile soxr pyworld pysptk onnxruntime
+          python3 -c "import numpy,onnxruntime,pyworld,pysptk,soxr,soundfile,numba,sklearn;print('DEPS_OK')"
           mkdir -p /tmp/bin
           printf '#!/bin/sh\nexec /usr/bin/cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "$@"\n' > /tmp/bin/cmake
           chmod +x /tmp/bin/cmake
@@ -17,19 +19,23 @@ jobs:
         run: |
           export PATH=/tmp/bin:$PATH
           git clone -q --depth 1 https://github.com/riadassoum/Fasih.git f
-          cd f && bash unit/build_engine.sh 2>&1 | tail -5
+          cd f && bash unit/build_engine.sh > /tmp/engine.log 2>&1; echo "ENGINE_EXIT=$?"; tail -3 /tmp/engine.log
           ls -l build/rhvoice/b/src/utils/RHVoice-make-hts-labels
       - name: corpus
         run: |
-          curl -sSL -o /tmp/a.bz2 https://downloads.tatoeba.org/exports/per_language/ara/ara_sentences.tsv.bz2
-          bunzip2 -f /tmp/a.bz2 && mv /tmp/a /tmp/ara.tsv
+          curl -sSL -o /tmp/a.bz2 https://downloads.tatoeba.org/exports/per_language/ara/ara_sentences.tsv.bz2; echo "CURL=$?"
+          bunzip2 -f /tmp/a.bz2 && mv /tmp/a /tmp/ara.tsv && wc -l /tmp/ara.tsv
           echo 'aW1wb3J0IG9zLHJlLGpzb24sd2F2ZSx1bmljb2RlZGF0YSxzdWJwcm9jZXNzCmltcG9ydCBudW1weSBhcyBucCwgb25ueHJ1bnRpbWUgYXMgb3J0CmltcG9ydCBvcyBhcyBfb3MKUj1fb3MuZW52aXJvbi5nZXQoJ1JFUE8nKSBvciBfb3MuZ2V0Y3dkKCk7Tz0nL3RtcC9jb3JwdXMnO049aW50KF9vcy5lbnZpcm9uLmdldCgnTicsJzYwJykpCnY9anNvbi5sb2FkKG9wZW4oUisnL3RoaXJkX3BhcnR5L3Jhd2kvdm9jYWIuanNvbicpKTtDPXZbJ2NoYXJfdG9faWR4J107RD17eTp4IGZvciB4LHkgaW4gdlsnZGlhY190b19pZHgnXS5pdGVtcygpfQpTPW9ydC5JbmZlcmVuY2VTZXNzaW9uKFIrJy90aGlyZF9wYXJ0eS9yYXdpL3Jhd2lfZmFzaWgub25ueCcscHJvdmlkZXJzPVsnQ1BVRXhlY3V0aW9uUHJvdmlkZXInXSkKTT1zZXQoJ1x1MDY0Qlx1MDY0Q1x1MDY0RFx1MDY0RVx1MDY0Rlx1MDY1MFx1MDY1MVx1MDY1Mlx1MDY3MFx1MDY1M1x1MDY1NFx1MDY1NScpCkE9cmUuY29tcGlsZSgnW1x1MDYyMS1cdTA2NEFdJykKZGVmIGRpYSh0KToKICAgIGQ9dW5pY29kZWRhdGEubm9ybWFsaXplKCdORkQnLCcnLmpvaW4oYyBmb3IgYyBpbiB0IGlmIGMgbm90IGluIE0pKQogICAgYj0nJy5qb2luKGMgZm9yIGMgaW4gZCBpZiB1bmljb2RlZGF0YS5jYXRlZ29yeShjKSE9J01uJykKICAgIG89Uy5ydW4oWydnYXRlZF9jbHMnXSx7J2lucHV0JzpucC5hcnJheShbW0MuZ2V0KGMsMSkgZm9yIGMgaW4gYl1dKX0pWzBdWzBdCiAgICByPVtdCiAgICBmb3IgYyxrIGluIHppcChiLG8pOgogICAgICAgIHIuYXBwZW5kKGMpOyBtPUQuZ2V0KGludChrKSwnJykKICAgICAgICBpZiBBLm1hdGNoKGMpIGFuZCBtIGFuZCBhbGwoeCBpbiBNIGZvciB4IGluIG0pOiByLmFwcGVuZChtKQogICAgcmV0dXJuIHVuaWNvZGVkYXRhLm5vcm1hbGl6ZSgnTkZDJywnJy5qb2luKHIpKQpUPVtdCmZvciBsaW5lIGluIG9wZW4oJy90bXAvYXJhLnRzdicsZW5jb2Rpbmc9J3V0Zi04Jyk6CiAgICBwPWxpbmUucnN0cmlwKCdcbicpLnNwbGl0KCdcdCcpCiAgICBpZiBsZW4ocCk8MyBvciBwWzFdIT0nYXJhJzogY29udGludWUKICAgIHQ9cFsyXS5zdHJpcCgpCiAgICBpZiBub3QgKDMwPD1sZW4odCk8PTEwMCkgb3Igbm90IHQuZW5kc3dpdGgoJy4nKSBvciByZS5zZWFyY2goJ1tBLVphLXowLTldJyx0KTogY29udGludWUKICAgIGlmIG5vdCByZS5tYXRjaChyJ15bXHUwNjIxLVx1MDY1RlxzXHUwNjBDLlx1MDYxRiFdKyQnLHQpOiBjb250aW51ZQogICAgVC5hcHBlbmQodCkKICAgIGlmIGxlbihUKT49TjogYnJlYWsKb3MubWFrZWRpcnMoTysnL3dhdnMnLGV4aXN0X29rPVRydWUpCmZvciBuLHRnIGluICgoJ2xhbmd1YWdlcy9BcmFiaWMnLFIrJy9sYW5nL0FyYWJpYycpLCgndm9pY2VzL3JlZicsUisnL3ZvaWNlcy9Bc2VlbCcpKToKICAgIHE9b3MucGF0aC5qb2luKE8rJy9kYXRhJyxuKTsgb3MubWFrZWRpcnMob3MucGF0aC5kaXJuYW1lKHEpLGV4aXN0X29rPVRydWUpCiAgICBpZiBub3Qgb3MucGF0aC5sZXhpc3RzKHEpOiBvcy5zeW1saW5rKHRnLHEpCkU9ZGljdChvcy5lbnZpcm9uKTsgRVsnUkhWT0lDRV9EQVRBX1BBVEgnXT1PKycvZGF0YScKQj1SKycvYnVpbGQvcmh2b2ljZS9iJzsgRVsnTERfTElCUkFSWV9QQVRIJ109QisnL3NyYy9jb3JlOicrQisnL3NyYy9saWInCm10PVtdCmZvciBpLHQgaW4gZW51bWVyYXRlKFQsMSk6CiAgICBkdD1kaWEodCk7IGNpZD0nJTA0ZCclaQogICAgb3BlbignL3RtcC9pbi50eHQnLCd3JyxlbmNvZGluZz0ndXRmLTgnKS53cml0ZShkdCsnXG4nKQogICAgcD1zdWJwcm9jZXNzLnJ1bihbQisnL3NyYy90ZXN0L1JIVm9pY2UtdGVzdCcsJy1wJywncmVmJywnLW8nLE8rJy93YXZzLycrY2lkKycud2F2JywnLWknLCcvdG1wL2luLnR4dCddLGVudj1FLGNhcHR1cmVfb3V0cHV0PVRydWUsdGV4dD1UcnVlKQogICAgaWYgcC5yZXR1cm5jb2RlOiBwcmludCgnRkFJTCcsY2lkLHAuc3RkZXJyWy0xNTA6XSk7IGNvbnRpbnVlCiAgICBtdC5hcHBlbmQoY2lkKyd8JytkdCkKb3BlbihPKycvbWV0YWRhdGEuY3N2JywndycsZW5jb2Rpbmc9J3V0Zi04Jykud3JpdGUoJ1xuJy5qb2luKG10KSsnXG4nKQpzPXN1bSh3YXZlLm9wZW4oTysnL3dhdnMvJyttLnNwbGl0KCd8JylbMF0rJy53YXYnKS5nZXRuZnJhbWVzKCkvMjQwMDAgZm9yIG0gaW4gbXQpCnByaW50KCdjbGlwcycsbGVuKG10KSwnbWludXRlcyAlLjJmJyUocy82MCkpCg==' | base64 -d > /tmp/mk.py
-          cd f && REPO=$(pwd) python3 /tmp/mk.py
+          cd f && REPO=$(pwd) python3 /tmp/mk.py > /tmp/corpus.log 2>&1; echo "CORPUS_EXIT=$?"; tail -8 /tmp/corpus.log
+          wc -l /tmp/corpus/metadata.csv
       - name: train
         run: |
           cd f
-          /usr/bin/time -f 'WALL %e s  MAXRSS %M KB' bash -c 'WORKERS=2 bash train_premium_voice.sh KoreCS /tmp/corpus /tmp/csout Arabic male' 2>&1 | tail -40
+          /usr/bin/time -f 'WALL %e s' bash -c 'WORKERS=2 bash train_premium_voice.sh KoreCS /tmp/corpus /tmp/csout Arabic male' > /tmp/train.log 2>&1; echo "TRAIN_EXIT=$?"; tail -30 /tmp/train.log
+          du -sh /tmp/csout/voice/KoreCS || true
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: voice
           path: /tmp/csout/voice/KoreCS
+          if-no-files-found: ignore
