@@ -33,6 +33,22 @@ jobs:
           cd f
           /usr/bin/time -f 'WALL %e s' bash -c 'WORKERS=2 bash train_premium_voice.sh KoreCS /tmp/corpus /tmp/csout Arabic male' > /tmp/train.log 2>&1; echo "TRAIN_EXIT=$?"; tail -30 /tmp/train.log
           du -sh /tmp/csout/voice/KoreCS || true
+      - name: report
+        if: always()
+        run: |
+          {
+            echo "## Fasih premium path test"
+            echo "python: $(python3 -V 2>&1)"
+            echo "### engine tail"
+            tail -6 /tmp/engine.log 2>/dev/null
+            echo "### corpus log"
+            tail -25 /tmp/corpus.log 2>/dev/null
+            echo "### train tail"
+            tail -45 /tmp/train.log 2>/dev/null
+            echo "### corpus files"
+            ls -l /tmp/corpus 2>/dev/null
+            wc -l /tmp/corpus/metadata.csv 2>/dev/null
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
