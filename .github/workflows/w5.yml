@@ -36,7 +36,7 @@ jobs:
           cd /tmp/v && unzip -q voice.zip && ls -l /tmp/v/KoreFull | head
           cat /tmp/v/KoreFull/weights.txt
           mkdir -p /tmp/data/languages /tmp/data/voices /tmp/data/labelcfg
-          ln -sfn "$PWD/f/lang/Arabic" /tmp/data/languages/Arabic
+          ln -sfn "$GITHUB_WORKSPACE/f/lang/Arabic" /tmp/data/languages/Arabic
           cp -r /tmp/v/KoreFull /tmp/data/voices/KoreFull
           ls /tmp/data/voices
       - name: synth variants
@@ -48,6 +48,7 @@ jobs:
           export LD_LIBRARY_PATH="$PWD/f/build/rhvoice/b/src/core"
           printf '%s\n' 'الْيَوْمَ صَبَاحٌ جَمِيلٌ فِي الْقَاهِرَةِ، وَالشَّمْسُ تُضِيءُ عَلَى النِّيلِ. هَذَا نَصٌّ جَدِيدٌ.' > /tmp/say.txt
           printf '%s\n' 'فِي. مِنْ. عَلَى. إِلَى. مَا. لَا. قَدْ. بَعْدَ. قَبْلَ. هَذَا. الْبَيْتُ فِي مِصْرَ.' > /tmp/short.txt
+          ls -l /tmp/data/languages/ /tmp/data/voices/ | head -8
           mkdir -p /tmp/out4
           cp "$V/weights.txt" /tmp/weights.orig
           run_one() { # $1 name $2 max_cands $3 join $4 join_base_edge
