@@ -1,0 +1,96 @@
+name: kore-diag2
+on:
+  workflow_dispatch:
+    inputs:
+      items:
+        description: 'words or sentences to diagnose, one per line'
+        required: true
+        default: 'فِي الْبَيْتِ'
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - name: free disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL 2>/dev/null
+          df -h / | tail -1
+      - name: checkout
+        uses: actions/checkout@v4
+      - name: python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake g++ make git pkg-config espeak-ng unzip ffmpeg zip
+          mkdir -p /tmp/bin
+          printf '#!/bin/sh\nexec /usr/bin/cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "$@"\n' > /tmp/bin/cmake
+          chmod +x /tmp/bin/cmake
+          python3 -m pip install -q --upgrade pip wheel "setuptools<81" > /dev/null 2>&1; echo "PIP0=$?"
+          python3 -m pip install -q numpy scipy soundfile soxr > /dev/null 2>&1; echo "PIP1=$?"
+      - name: engine
+        run: |
+          export PATH=/tmp/bin:$PATH
+          git clone -q --depth 1 https://github.com/riadassoum/Fasih.git f
+          cd f && bash unit/build_engine.sh > /tmp/engine.log 2>&1; echo "ENGINE=$?"; tail -2 /tmp/engine.log
+          ls -l unit/bin/fasih-us-cli
+      - name: restore cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            /tmp/out/work
+            /tmp/out/voice
+            /tmp/out/corpus/text.tsv
+          key: kore-big-47693179159
+      - name: items and labels
+        env:
+          ITEMS: ${{ inputs.items }}
+        run: |
+          mkdir -p /tmp/lab /tmp/lc /tmp/data/languages /tmp/out /tmp/rel
+          ln -sfn "$PWD/f/lang/Arabic" /tmp/data/languages/Arabic
+          printf '%s\n' "$ITEMS" | tr '|' '\n' | sed '/^[[:space:]]*$/d' > /tmp/items.txt
+          echo "items: $(wc -l < /tmp/items.txt)"; cat /tmp/items.txt
+          : > /tmp/text.tsv
+          n=0
+          while IFS= read -r line; do n=$((n+1)); printf 't%d\t0.0\t%s\n' "$n" "$line" >> /tmp/text.tsv; done < /tmp/items.txt
+          python3 f/scripts/make_ssml.py /tmp/text.tsv /tmp/in.ssml /tmp/ids.txt | tail -1
+          RHVOICE_DATA_PATH=/tmp/data RHVOICE_CONFIG_PATH=/tmp/lc f/build/rhvoice/b/src/utils/RHVoice-make-hts-labels -p u /tmp/in.ssml /tmp/lab 2>&1 | tail -2
+          ls -l /tmp/lab
+          i=0; for L in /tmp/lab/*.lab; do i=$((i+1)); cp "$L" /tmp/out/t$i.lab; done
+          ls /tmp/out
+      - name: synth and diag
+        run: |
+          set +e
+          V=/tmp/out/voice/KoreBig
+          mkdir -p /tmp/voice
+          for f in audio.opa context.txt layout.txt marks.bin models.bin phones.txt phonesim.txt units.bin voice.info weights.txt; do cp "$V/$f" /tmp/voice/; done
+          i=0
+          for L in /tmp/out/t*.lab; do
+            i=$((i+1))
+            DIAG=1 JOINS=1 f/unit/bin/fasih-us-cli /tmp/voice "$L" /tmp/out/t$i.wav s > /tmp/out/t$i.log 2>&1
+            echo "SYN t$i=$?"
+            ffmpeg -y -loglevel error -i /tmp/out/t$i.wav -codec:a libmp3lame -b:a 96k -ar 24000 -ac 1 /tmp/rel/item$i.mp3
+          done
+          grep -h 'halves' /tmp/out/t*.log | head -10
+      - name: analyse
+        run: |
+          python3 - <<'PY'
+          import base64, pathlib
+          pathlib.Path('/tmp/diag.py').write_bytes(base64.b64decode('IiIiRGlhZ25vc2UgRmFzaWggdW5pdC12b2ljZSBwcm9udW5jaWF0aW9uIGZvciBhIGxpc3Qgb2Ygd29yZHMgb3Igc2VudGVuY2VzLgoKdXNhZ2U6IGRpYWcucHkgVk9JQ0UgSVRFTVNESVIgT1VULmpzb24KSVRFTVNESVIgaG9sZHMsIHBlciBpdGVtIGk6IHQ8aT4ubGFiIChSSFZvaWNlIGZ1bGwtY29udGV4dCBsYWJlbHMpIGFuZAp0PGk+LmxvZyAoZmFzaWgtdXMtY2xpIHN0ZGVyciBydW4gd2l0aCBESUFHPTEgSk9JTlM9MSkuCgpGb3IgZXZlcnkgd29yZCBvZiBldmVyeSBpdGVtIGl0IHByaW50cyB0aGUgcGhvbmVzIHRoZSBmcm9udGVuZCBwcm9kdWNlZCwgdGhlCnVuaXQgdGhlIGVuZ2luZSBjaG9zZSBmb3IgZWFjaCBwaG9uZSwgdGhhdCB1bml0J3MgcXVhbGl0eSBjb3N0IChxLCBoaWdoZXIgbWVhbnMKdGhlIHJlY29yZGluZyBpcyBmdXJ0aGVyIGZyb20gd2hhdCBpdHMgb3duIGNvbnRleHQgcHJlZGljdHMpLCBhbmQgd2hldGhlciB0aGUKbmV4dCBwaG9uZSBjb21lcyBmcm9tIHRoZSBzYW1lIHJlY29yZGluZyAoYSBuYXR1cmFsIGNvbnRpbnVhdGlvbikgb3IgZnJvbSBhCmRpZmZlcmVudCBvbmUgKGEgc3BsaWNlKS4gVGhlIHZlcmRpY3QgcGVyIHdvcmQgc2VwYXJhdGVzIGEgdW5pdCBmYXVsdCAoYSBwb29yCnJlY29yZGluZyBjaG9zZW4pLCBhIGpvaW4gZmF1bHQgKHRoZSB3b3JkIGlzIHN0aXRjaGVkIGZyb20gc2V2ZXJhbCByZWNvcmRpbmdzKSwKYW5kIGEgY2xlYW4gY2FzZSB3aGVyZSB0aGUgZnJvbnRlbmQncyBvd24gcGhvbmVzIG11c3QgYmUgdGhlIHByb2JsZW0uCiIiIgppbXBvcnQgZ2xvYiwganNvbiwgb3MsIHJlLCBzeXMKCkRJQUcgPSByZS5jb21waWxlKHInXihcZCspIHBoKFxkKykgaChcZCspIGR1ciAoXGQrKW1zIHByZWQgKFxkKyltcyBmMCAoXGQrKSBwcmVkIChcZCspIHEgKFstXGQuXSspIHV0dCAoXGQrKSBhdCAoW1xkLl0rKSBpZCAoLT9cZCspJCcpCgoKZGVmIHJlYWRfbGF5b3V0KHZkKToKICAgIGZpZWxkcyA9IFtsLnJzdHJpcCgiXG4iKS5zcGxpdCgiXHQiKSBmb3IgbCBpbiBvcGVuKG9zLnBhdGguam9pbih2ZCwgImxheW91dC50eHQiKSwgZW5jb2Rpbmc9InV0Zi04IikgaWYgbC5zdHJpcCgpXQogICAgbmFtZXMgPSBbZlswXSBmb3IgZiBpbiBmaWVsZHNdCiAgICBwYXJ0cyA9IFtdCiAgICBmb3IgbmFtZSwgbGVmdCwgcmlnaHQgaW4gZmllbGRzOgogICAgICAgIGlmIG5vdCBwYXJ0cyBhbmQgbGVmdDoKICAgICAgICAgICAgcGFydHMuYXBwZW5kKHJlLmVzY2FwZShsZWZ0KSkKICAgICAgICBwYXJ0cy5hcHBlbmQociIoLio/KSIpCiAgICAgICAgaWYgcmlnaHQ6CiAgICAgICAgICAgIHBhcnRzLmFwcGVuZChyZS5lc2NhcGUocmlnaHQpKQogICAgcmV0dXJuIG5hbWVzLCByZS5jb21waWxlKCJeIiArICIiLmpvaW4ocGFydHMpICsgIiQiKQoKCmRlZiBsYWJlbHNfb2YocGF0aCwgbmFtZXMsIHBhcnNlcik6CiAgICBvdXQgPSBbXQogICAgZm9yIGxpbmUgaW4gb3BlbihwYXRoLCBlbmNvZGluZz0idXRmLTgiKToKICAgICAgICBwID0gbGluZS5zcGxpdCgpCiAgICAgICAgaWYgbm90IHA6CiAgICAgICAgICAgIGNvbnRpbnVlCiAgICAgICAgbSA9IHBhcnNlci5tYXRjaChwWy0xXSkKICAgICAgICBkID0gZGljdCh6aXAobmFtZXMsIG0uZ3JvdXBzKCkpKSBpZiBtIGVsc2Uge30KICAgICAgICBvdXQuYXBwZW5kKGQpCiAgICByZXR1cm4gb3V0CgoKZGVmIGRpYWdfb2YocGF0aCk6CiAgICByb3dzID0gW10KICAgIGZvciBsaW5lIGluIG9wZW4ocGF0aCwgZW5jb2Rpbmc9InV0Zi04IiwgZXJyb3JzPSJyZXBsYWNlIik6CiAgICAgICAgbSA9IERJQUcubWF0Y2gobGluZS5zdHJpcCgpKQogICAgICAgIGlmIG06CiAgICAgICAgICAgIGcgPSBtLmdyb3VwcygpCiAgICAgICAgICAgIHJvd3MuYXBwZW5kKHsiayI6IGludChnWzBdKSwgInBoIjogaW50KGdbMV0pLCAiaGFsZiI6IGludChnWzJdKSwgInEiOiBmbG9hdChnWzddKSwgInV0dCI6IGludChnWzhdKSwgImlkIjogaW50KGdbMTBdKX0pCiAgICByZXR1cm4gcm93cwoKCmRlZiBhbmFseXNlKHZkLCBpdGVtc2Rpcik6CiAgICBwaG9uZXMgPSBbbC5zdHJpcCgpIGZvciBsIGluIG9wZW4ob3MucGF0aC5qb2luKHZkLCAicGhvbmVzLnR4dCIpLCBlbmNvZGluZz0idXRmLTgiKSBpZiBsLnN0cmlwKCldCiAgICBuYW1lcywgcGFyc2VyID0gcmVhZF9sYXlvdXQodmQpCiAgICBvdXQgPSBbXQogICAgZm9yIGxhYiBpbiBzb3J0ZWQoZ2xvYi5nbG9iKG9zLnBhdGguam9pbihpdGVtc2RpciwgIioubGFiIikpKToKICAgICAgICBpdGVtID0gb3MucGF0aC5iYXNlbmFtZShsYWIpWzotNF0KICAgICAgICBsb2cgPSBsYWJbOi00XSArICIubG9nIgogICAgICAgIEwgPSBsYWJlbHNfb2YobGFiLCBuYW1lcywgcGFyc2VyKQogICAgICAgIEQgPSBkaWFnX29mKGxvZykgaWYgb3MucGF0aC5leGlzdHMobG9nKSBlbHNlIFtdCiAgICAgICAgaWYgbm90IEQ6CiAgICAgICAgICAgIG91dC5hcHBlbmQoeyJpdGVtIjogaXRlbSwgImVycm9yIjogIm5vIERJQUcgb3V0cHV0In0pCiAgICAgICAgICAgIGNvbnRpbnVlCiAgICAgICAgIyBhbGlnbiBESUFHIGVudHJpZXMgdG8gbGFiZWwgbGluZXMgYnkgcGhvbmUgbmFtZTogdGhlIERJQUcgc3RyZWFtIGRyb3BzCiAgICAgICAgIyB0YXJnZXRzIHRoZSBlbmdpbmUgY291bGQgbm90IGZpbGwgKHBhdXNlcyksIHNvIHRoZSBpbmRleCBpcyBub3QgcmVsaWFibGUKICAgICAgICBzZXEgPSBbcGhvbmVzW2RbInBoIl1dIGZvciBkIGluIERdCiAgICAgICAgbG5hbWVzID0gW0xbaV0uZ2V0KCJuYW1lIikgZm9yIGkgaW4gcmFuZ2UobGVuKEwpKV0KICAgICAgICBsaSwgbWFwcGluZyA9IDAsIFtdCiAgICAgICAgZm9yIHBuIGluIHNlcToKICAgICAgICAgICAgd2hpbGUgbGkgPCBsZW4obG5hbWVzKSBhbmQgbG5hbWVzW2xpXSAhPSBwbjoKICAgICAgICAgICAgICAgIGxpICs9IDEKICAgICAgICAgICAgaWYgbGkgPCBsZW4obG5hbWVzKToKICAgICAgICAgICAgICAgIG1hcHBpbmcuYXBwZW5kKGxpKQogICAgICAgICAgICAgICAgbGkgKz0gMQogICAgICAgICAgICBlbHNlOgogICAgICAgICAgICAgICAgbWFwcGluZy5hcHBlbmQoTm9uZSkKICAgICAgICBvayA9IGFsbChtIGlzIG5vdCBOb25lIGZvciBtIGluIG1hcHBpbmcpCiAgICAgICAgd29yZHMsIGN1ciA9IFtdLCBbXQogICAgICAgIGZvciBrLCBkIGluIGVudW1lcmF0ZShEKToKICAgICAgICAgICAgbGFiX2kgPSBtYXBwaW5nW2tdCiAgICAgICAgICAgIHdlbmQgPSBMW2xhYl9pXS5nZXQoInBvc19pbl93b3JkX2J3IikgPT0gIjEiIGlmIGxhYl9pIGlzIG5vdCBOb25lIGVsc2UgRmFsc2UKICAgICAgICAgICAgY3VyLmFwcGVuZCh7InBob25lIjogcGhvbmVzW2RbInBoIl1dLCAiaGFsZiI6IGRbImhhbGYiXSwgInEiOiByb3VuZChkWyJxIl0sIDIpLCAidXR0IjogZFsidXR0Il0sICJpZCI6IGRbImlkIl0sICJ3b3JkX2VuZCI6IHdlbmR9KQogICAgICAgICAgICBpZiB3ZW5kOgogICAgICAgICAgICAgICAgd29yZHMuYXBwZW5kKGN1cikKICAgICAgICAgICAgICAgIGN1ciA9IFtdCiAgICAgICAgaWYgY3VyOgogICAgICAgICAgICB3b3Jkcy5hcHBlbmQoY3VyKQogICAgICAgIHJlcCA9IFtdCiAgICAgICAgZm9yIHcgaW4gd29yZHM6CiAgICAgICAgICAgIHNwbGljZXMgPSBzdW0oMSBmb3IgYSwgYiBpbiB6aXAodywgd1sxOl0pIGlmIGJbImlkIl0gIT0gYVsiaWQiXSArIDEpCiAgICAgICAgICAgIG1heHEgPSBtYXgoeFsicSJdIGZvciB4IGluIHcpCiAgICAgICAgICAgIGlmIG1heHEgPj0gMC41OgogICAgICAgICAgICAgICAgdmVyZGljdCA9ICJ1bml0IChxICUuMmYpIiAlIG1heHEKICAgICAgICAgICAgZWxpZiBzcGxpY2VzOgogICAgICAgICAgICAgICAgdmVyZGljdCA9ICJqb2luICglZCBzcGxpY2UpIiAlIHNwbGljZXMKICAgICAgICAgICAgZWxzZToKICAgICAgICAgICAgICAgIHZlcmRpY3QgPSAiY2xlYW4iCiAgICAgICAgICAgIHJlcC5hcHBlbmQoeyJwaG9uZXMiOiAiICIuam9pbih4WyJwaG9uZSJdIGZvciB4IGluIHcpLCAic3BsaWNlcyI6IHNwbGljZXMsICJtYXhfcSI6IHJvdW5kKG1heHEsIDIpLCAidmVyZGljdCI6IHZlcmRpY3R9KQogICAgICAgIG91dC5hcHBlbmQoeyJpdGVtIjogaXRlbSwgInBob25lcyI6ICIgIi5qb2luKHNlcSksICJhbGlnbmVkIjogb2ssICJuX3VuaXRzIjogbGVuKEQpLAogICAgICAgICAgICAgICAgICAgICJuX3dvcmRzIjogbGVuKHJlcCksICJ3b3JkcyI6IHJlcCwKICAgICAgICAgICAgICAgICAgICAiY291bnRzIjogeyJ1bml0Ijogc3VtKDEgZm9yIHIgaW4gcmVwIGlmIHJbInZlcmRpY3QiXS5zdGFydHN3aXRoKCJ1bml0IikpLAogICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgImpvaW4iOiBzdW0oMSBmb3IgciBpbiByZXAgaWYgclsidmVyZGljdCJdLnN0YXJ0c3dpdGgoImpvaW4iKSksCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAiY2xlYW4iOiBzdW0oMSBmb3IgciBpbiByZXAgaWYgclsidmVyZGljdCJdID09ICJjbGVhbiIpfX0pCiAgICByZXR1cm4gb3V0CgoKZGVmIG1haW4oKToKICAgIHZkLCBpdGVtc2RpciA9IHN5cy5hcmd2WzFdLCBzeXMuYXJndlsyXQogICAgcmVzID0gYW5hbHlzZSh2ZCwgaXRlbXNkaXIpCiAgICBmb3IgciBpbiByZXM6CiAgICAgICAgcHJpbnQoIj09ICVzICB1bml0cz0lcyBhbGlnbmVkPSVzIiAlIChyLmdldCgiaXRlbSIpLCByLmdldCgibl91bml0cyIpLCByLmdldCgiYWxpZ25lZCIpKSkKICAgICAgICBwcmludCgiICAgcGhvbmVzOiAlcyIgJSByLmdldCgicGhvbmVzIiwgci5nZXQoImVycm9yIiwgIiIpKSkKICAgICAgICBmb3IgdyBpbiByLmdldCgid29yZHMiLCBbXSk6CiAgICAgICAgICAgIHByaW50KCIgICAlLTI0cyBzcGxpY2VzPSVkIG1heHE9JS4yZiAgJXMiICUgKHdbInBob25lcyJdLCB3WyJzcGxpY2VzIl0sIHdbIm1heF9xIl0sIHdbInZlcmRpY3QiXSkpCiAgICAgICAgaWYgImNvdW50cyIgaW4gcjoKICAgICAgICAgICAgcHJpbnQoIiAgIGNvdW50czogJXMiICUgclsiY291bnRzIl0pCiAgICBpZiBsZW4oc3lzLmFyZ3YpID4gMzoKICAgICAgICBqc29uLmR1bXAocmVzLCBvcGVuKHN5cy5hcmd2WzNdLCAidyIpLCBpbmRlbnQ9MSwgZW5zdXJlX2FzY2lpPUZhbHNlKQoKCmlmIF9fbmFtZV9fID09ICJfX21haW5fXyI6CiAgICBtYWluKCkK'))
+          PY
+          python3 /tmp/diag.py /tmp/voice /tmp/out /tmp/rel/diag.json | tee /tmp/rel/diag.txt
+      - name: report
+        if: always()
+        run: |
+          { echo "## kore diag"; echo "### items"; cat /tmp/items.txt 2>/dev/null; echo "### result"; cat /tmp/rel/diag.txt 2>/dev/null; } >> "$GITHUB_STEP_SUMMARY"
+      - name: upload artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kore-diag
+          path: /tmp/rel/*
+          if-no-files-found: ignore
