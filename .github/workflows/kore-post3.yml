@@ -25,7 +25,7 @@ jobs:
           printf '#!/bin/sh\nexec /usr/bin/cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "$@"\n' > /tmp/bin/cmake
           chmod +x /tmp/bin/cmake
           python3 -m pip install -q --upgrade pip wheel "setuptools<81" > /tmp/pip0.log 2>&1; echo "PIP0_EXIT=$?"
-          python3 -m pip install -q numpy scipy > /tmp/pip1.log 2>&1; echo "PIP1_EXIT=$?"
+          python3 -m pip install -q numpy scipy soundfile > /tmp/pip1.log 2>&1; echo "PIP1_EXIT=$?"
       - name: engine
         run: |
           export PATH=/tmp/bin:$PATH
@@ -162,7 +162,7 @@ jobs:
       - name: report
         if: always()
         run: |
-          { echo "## kore post"; echo "### verify"; ls -l /tmp/out/voice/KoreBig 2>/dev/null; echo "### texture"; grep TEXTURE /tmp/rel/*.txt 2>/dev/null; echo "### gate unpruned"; cat /tmp/rel/audit-unpruned.txt 2>/dev/null; echo "### prune"; tail -8 /tmp/prune.log 2>/dev/null; echo "### gate pruned"; cat /tmp/rel/audit-pruned.txt 2>/dev/null; echo "### files"; ls -l /tmp/rel; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "## kore post"; echo "### verify"; ls -l /tmp/out/voice/KoreBig 2>/dev/null; echo "### texture"; grep TEXTURE /tmp/rel/*.txt 2>/dev/null || true; echo "### gate unpruned"; cat /tmp/rel/audit-unpruned.txt 2>/dev/null; echo "### prune"; tail -8 /tmp/prune.log 2>/dev/null; echo "### gate pruned"; cat /tmp/rel/audit-pruned.txt 2>/dev/null; echo "### files"; ls -l /tmp/rel; } >> "$GITHUB_STEP_SUMMARY"
       - name: release
         if: always()
         env:
