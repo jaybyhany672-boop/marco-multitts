@@ -1,0 +1,149 @@
+name: kore-voc4
+on: workflow_dispatch
+jobs:
+  voc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: write
+    steps:
+      - name: free disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL 2>/dev/null
+          df -h / /tmp | tail -2; nproc
+      - name: checkout
+        uses: actions/checkout@v4
+      - name: python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake g++ make git pkg-config espeak-ng unzip ffmpeg zip
+          mkdir -p /tmp/bin
+          printf '#!/bin/sh\nexec /usr/bin/cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "$@"\n' > /tmp/bin/cmake
+          chmod +x /tmp/bin/cmake
+          python3 -m pip install -q --upgrade pip wheel "setuptools<81" > /tmp/pip0.log 2>&1; echo "PIP0=$?"
+          python3 -m pip install -q numpy scipy soundfile soxr onnxruntime > /tmp/pip1.log 2>&1; echo "PIP1=$?"
+          python3 -c "import onnxruntime;print('ORT',onnxruntime.__version__)"
+      - name: engine
+        run: |
+          export PATH=/tmp/bin:$PATH
+          git clone -q --depth 1 https://github.com/riadassoum/Fasih.git f
+          python3 - <<'PY'
+          p = 'f/unit/src/us_cli.cpp'
+          s = open(p).read()
+          old = 'vc->process(out,jn,{},y);'
+          new = '{bool jo=false; if(const char* e=getenv("FASIH_VOCODER_JOINS")) jo=(std::string(e)=="1"); vc->process(out,jn,{},y,jo);}'
+          assert old in s, 'patch target missing'
+          open(p, 'w').write(s.replace(old, new))
+          print('patched us_cli.cpp for join-only mode')
+          PY
+          cd f && bash unit/build_engine.sh > /tmp/engine.log 2>&1; echo "ENGINE=$?"; tail -3 /tmp/engine.log
+          ls -l unit/bin/fasih-us-cli build/rhvoice/b/src/test/RHVoice-test
+      - name: restore cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            /tmp/out/work
+            /tmp/out/voice
+            /tmp/out/corpus/text.tsv
+          key: kore-big-47693179159
+      - name: vocoder files
+        run: |
+          set -eux
+          python3 -m pip install -q torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          python3 -m pip install -q scipy onnx einops huggingface_hub
+          python3 -m pip install -q --no-deps vocos encodec
+          python3 -c "import vocos;print('vocos ok')"
+          mkdir -p /tmp/voc
+          python3 f/unit/vocoder/export.py /tmp/voc
+          ls -l /tmp/voc
+          python3 -c "import onnxruntime,os;print(os.path.join(os.path.dirname(onnxruntime.__file__),'capi','libonnxruntime.so'))" > /tmp/ortlib.txt
+          cat /tmp/ortlib.txt; ls -l $(cat /tmp/ortlib.txt)
+      - name: texts
+        run: |
+          set -eux
+          mkdir -p /tmp/t /tmp/lab /tmp/lc /tmp/data/languages /tmp/out
+          cat > /tmp/t/t1.txt <<'TXT'
+          جَلَسَ الْعَجُوزُ عَلَى مَقْعَدٍ خَشَبِيٍّ أَمَامَ بَابِ دَارِهِ، وَأَخَذَ يُرَاقِبُ النَّاسَ وَهُمْ يَمُرُّونَ فِي الطَّرِيقِ الضَّيِّقِ. كَانَ فِي السَّابِعَةِ وَالسَّبْعِينَ مِنْ عُمْرِهِ، وَمَعَ ذَلِكَ لَمْ تَضْعُفْ ذَاكِرَتُهُ وَلَا حِدَّةُ نَظَرِهِ. عَرَفَ أَهْلَ الْحَيِّ وَاحِدًا وَاحِدًا، وَحَفِظَ أَخْبَارَهُمْ كَمَا يَحْفَظُ التَّاجِرُ دَفَاتِرَهُ. وَكَانَ النَّاسُ يَأْتُونَهُ إِذَا اخْتَلَفُوا فِي أَمْرٍ، فَيَسْمَعُ مِنْ هَذَا وَمِنْ ذَاكَ، ثُمَّ يَقُولُ كَلِمَةً وَاحِدَةً فَيَنْتَهِي الْخِلَافُ. وَفِي صَبَاحِ يَوْمٍ بَارِدٍ جَاءَهُ غُلَامٌ يَحْمِلُ كِتَابًا صَغِيرًا، وَقَالَ إِنَّ أَبِي أَوْصَانِي أَنْ أُعْطِيَكَ هَذَا الْكِتَابَ وَلَا أَقْرَأَهُ. أَخَذَ الْعَجُوزُ الْكِتَابَ بِيَدٍ مُرْتَعِشَةٍ، وَفَتَحَهُ، فَوَجَدَ فِيهِ وَرَقَةً وَاحِدَةً كُتِبَ فِيهَا بِخَطٍّ قَدِيمٍ: إِنَّ أَبَاكَ كَانَ صَدِيقِي، وَقَدْ أَخَذَ مِنِّي مَالًا قَبْلَ ثَلَاثِينَ سَنَةً، وَقَدْ رَدَّهُ كُلَّهُ سِرًّا. أَطْبَقَ الْعَجُوزُ الْكِتَابَ، وَنَظَرَ إِلَى الْغُلَامِ طَوِيلًا، ثُمَّ قَالَ لَهُ: أَنْتَ ابْنُ رَجُلٍ وَفِي. ثُمَّ قَامَ وَدَخَلَ الْبَيْتَ، وَعَادَ بِصُنْدُوقٍ صَغِيرٍ فِيهِ دَرَاهِمُ، فَدَفَعَهُ إِلَى الْغُلَامِ وَقَالَ: هَذَا حَقُّكَ، وَزِدْ عَلَيْهِ أَنَّ بَابِي مَفْتُوحٌ لَكَ فِي كُلِّ يَوْمٍ. مَشَى الْغُلَامُ وَهُوَ لَا يَفْهَمُ كُلَّ مَا حَدَثَ، وَلَكِنَّهُ أَحَسَّ أَنَّ شَيْئًا كَبِيرًا قَدْ تَغَيَّرَ فِي صَدْرِهِ. أَمَّا الْعَجُوزُ فَجَلَسَ مَكَانَهُ مَرَّةً أُخْرَى، وَقَالَ لِنَفْسِهِ: كَمْ مِنْ أَمَانَةٍ نَسِيَهَا النَّاسُ، وَكَمْ مِنْ وَفَاءٍ مَا زَالَ حَيًّا فِي صُدُورِ قَلِيلٍ مِنْهُمْ. وَمِنْ ذَلِكَ الْيَوْمِ أَصْبَحَ الْغُلَامُ يَزُورُهُ كُلَّ أُسْبُوعٍ، يَحْمِلُ لَهُ الْخُبْزَ وَيَقْرَأُ لَهُ الْأَخْبَارَ، حَتَّى صَارَ لَهُ حَفِيدًا لَمْ تَلِدْهُ أُمُّهُ. وَلَمَّا مَاتَ الْعَجُوزُ بَعْدَ سَنَتَيْنِ، وَجَدَ النَّاسُ فِي وَصِيَّتِهِ سَطْرًا وَاحِدًا: أَوْصَيْتُ بِكِتَابِي لِابْنِ صَدِيقِي، فَإِنَّ الْكُتُبَ تُورَثُ كَمَا تُورَثُ الْأَمْوَالُ، وَرُبَّ كِتَابٍ كَانَ خَيْرًا مِنْ مِيرَاثٍ. وَفِي آخِرِ الشِّتَاءِ مَرِضَ الْعَجُوزُ مَرَضًا شَدِيدًا، فَلَزِمَ الْفِرَاشَ أَرْبَعَةَ أَيَّامٍ، وَكَانَ الْغُلَامُ يَأْتِيهِ كُلَّ عَصْرٍ بِحَسَاءٍ سَاخِنٍ، وَيَجْلِسُ عِنْدَ رَأْسِهِ صَامِتًا. وَسَأَلَهُ الْعَجُوزُ يَوْمًا: لِمَاذَا تَصْنَعُ هَذَا وَلَسْتُ أَبَاكَ؟ فَقَالَ الْغُلَامُ: لِأَنَّكَ ذَكَّرْتَنِي بِأَبِي، وَلِأَنَّ النَّاسَ فِي هَذَا الْحَيِّ لَا يَزُورُ بَعْضُهُمْ بَعْضًا إِلَّا فِي الْأَعْيَادِ. فَضَحِكَ الْعَجُوزُ ضِحْكَةً خَفِيفَةً، وَقَالَ: إِنَّ أَصْدَقَ مَا سَمِعْتُهُ فِي سَنَوَاتِي الْأَخِيرَةِ خَرَجَ مِنْ فَمِ صَبِيٍّ.
+          TXT
+          cat > /tmp/t/t2.txt <<'TXT'
+          قَالَ الْأَبُ: اجْلِسْ يَا بُنَيَّ، فَإِنِّي أُرِيدُ أَنْ أَسْأَلَكَ سُؤَالًا وَاحِدًا. قَالَ الِابْنُ: تَفَضَّلْ يَا أَبِي، أَنَا أَسْمَعُكَ. قَالَ الْأَبُ: مَاذَا فَعَلْتَ بِكِتَابِ الْأُسْبُوعِ الْمَاضِي؟ قَالَ الِابْنُ: قَرَأْتُ مِنْهُ ثَلَاثِينَ صَفْحَةً فَقَطْ، وَلَمْ أُكْمِلْهُ، وَأَنَا أَعْتَرِفُ بِذَلِكَ. قَالَ الْأَبُ: وَلِمَاذَا لَمْ تُكْمِلْهُ؟ قَالَ الِابْنُ: لِأَنِّي كُنْتُ أَعُودُ مِنَ الْمَدْرَسَةِ مُتْعَبًا، فَأَجْلِسُ إِلَى الْهَاتِفِ سَاعَةً أَوْ سَاعَتَيْنِ، ثُمَّ يَأْتِي الْوَقْتُ وَقَدْ ضَاعَ. قَالَ الْأَبُ: وَهَلْ كَانَ الْهَاتِفُ أَنْفَعَ لَكَ مِنَ الْكِتَابِ؟ قَالَ الِابْنُ: لَا، وَلَكِنَّهُ أَسْهَلُ. قَالَ الْأَبُ: هَذِهِ هِيَ الْمُشْكِلَةُ يَا بُنَيَّ، إِنَّنَا لَا نَتْرُكُ الْكِتَابَ لِأَنَّهُ ضَارٌّ، بَلْ لِأَنَّهُ يَطْلُبُ مِنَّا جُهْدًا، وَالنَّفْسُ تُحِبُّ الرَّاحَةَ. قَالَ الِابْنُ: فَمَاذَا تَصْنَعُ أَنْتَ؟ قَالَ الْأَبُ: أَجْعَلُ لِلْقِرَاءَةِ وَقْتًا ثَابِتًا لَا يُزَاحِمُهُ شَيْءٌ، نِصْفَ سَاعَةٍ بَعْدَ صَلَاةِ الْعِشَاءِ، وَأَتْرُكُ الْهَاتِفَ فِي غُرْفَةٍ أُخْرَى. قَالَ الِابْنُ: وَهَلْ تَنْجَحُ دَائِمًا؟ قَالَ الْأَبُ: لَا، وَلَكِنِّي أَنْجَحُ أَكْثَرَ مِمَّا لَوْ تَرَكْتُ الْأَمْرَ لِلْمِزَاجِ. قَالَ الِابْنُ: إِذَنْ أُجَرِّبُ مَعَكَ مِنَ الْغَدِ، وَسَأُخْبِرُكَ بَعْدَ أُسْبُوعٍ بِمَا فَعَلْتُ. قَالَ الْأَبُ: اتَّفَقْنَا، وَلَكِنْ لَا تُبَالِغْ فِي الْوَعْدِ، فَإِنَّ الْوَعْدَ الْكَبِيرَ الَّذِي يُنْقَضُ أَشَدُّ ضَرَرًا مِنْ وَعْدٍ صَغِيرٍ يُوفَى بِهِ. قَالَ الِابْنُ: أَعِدُكَ بِنِصْفِ سَاعَةٍ فَقَطْ، وَلَنْ أَزِيدَ عَلَيْهَا حَتَّى لَا أُخْلِفَ. ثُمَّ قَالَ الْأَبُ: وَهَلْ تَدْرِي لِمَاذَا أَسْأَلُكَ عَنِ الْكِتَابِ وَلَا عَنِ الدَّرَجَاتِ؟ قَالَ الِابْنُ: لَا أَدْرِي. قَالَ الْأَبُ: لِأَنَّ الدَّرَجَةَ تَقِيسُ مَا حَفِظْتَهُ فِي أُسْبُوعٍ، وَالْكِتَابَ يَقِيسُ مَا بَقِيَ فِيكَ بَعْدَ سَنَةٍ. قَالَ الِابْنُ: إِذَنْ سَأُحَدِّثُكَ عَنِ الْفَصْلِ الَّذِي أَعْجَبَنِي، وَهُوَ فَصْلٌ عَنْ رَجُلٍ تَرَكَ قَرْيَتَهُ ثُمَّ عَادَ إِلَيْهَا بَعْدَ عِشْرِينَ سَنَةً، فَوَجَدَ كُلَّ شَيْءٍ قَدْ تَغَيَّرَ إِلَّا شَجَرَةً وَاحِدَةً فِي وَسَطِ السَّاحَةِ.
+          TXT
+          printf '%s\n' 'فِي. مِنْ. عَلَى. إِلَى. مَا. لَا. قَدْ. بَعْدَ. قَبْلَ. هَذَا الْبَيْتُ فِي مِصْرَ.' > /tmp/t/t3.txt
+          printf '%s\n' 'هَاتِفْ. عَرْشْ. بُرْجْ. قَمِيصْ. حَظْ. حَدَثْ. صَارِخْ.' > /tmp/t/t4.txt
+          : > /tmp/text.tsv
+          for n in 1 2 3 4; do printf 't%d\t0.0\t%s\n' "$n" "$(cat /tmp/t/t$n.txt)" >> /tmp/text.tsv; done
+          wc -l /tmp/text.tsv
+          cut -c1-40 /tmp/text.tsv
+      - name: labels
+        run: |
+          set -eux
+          ln -sfn "$PWD/f/lang/Arabic" /tmp/data/languages/Arabic
+          python3 f/scripts/make_ssml.py /tmp/text.tsv /tmp/in.ssml /tmp/ids.txt
+          RHVOICE_DATA_PATH=/tmp/data RHVOICE_CONFIG_PATH=/tmp/lc f/build/rhvoice/b/src/utils/RHVoice-make-hts-labels -p u /tmp/in.ssml /tmp/lab
+          ls -l /tmp/lab
+      - name: synth variants
+        run: |
+          set +e
+          V=/tmp/out/voice/KoreBig
+          mkdir -p /tmp/voice
+          for f in audio.opa context.txt layout.txt marks.bin models.bin phones.txt phonesim.txt units.bin voice.info weights.txt; do cp "$V/$f" /tmp/voice/; done
+          grep -i vocoder /tmp/voice/weights.txt
+          ORT=$(cat /tmp/ortlib.txt)
+          for i in 1 2 3 4; do
+            L=$(ls /tmp/lab/*.lab | sed -n "${i}p"); echo "item $i labels $L"
+            DIAG=1 JOINS=1 f/unit/bin/fasih-us-cli /tmp/voice "$L" /tmp/out/v0_t$i.wav s > /tmp/out/v0_t$i.log 2>&1; echo "SYN v0 t$i=$?"
+            DIAG=1 JOINS=1 FASIH_VOCODER_DIR=/tmp/voc FASIH_ORT_LIB=$ORT f/unit/bin/fasih-us-cli /tmp/voice "$L" /tmp/out/v1_t$i.wav s > /tmp/out/v1_t$i.log 2>&1; echo "SYN v1 t$i=$?"
+            DIAG=1 JOINS=1 FASIH_VOCODER_DIR=/tmp/voc FASIH_ORT_LIB=$ORT FASIH_VOCODER_JOINS=1 f/unit/bin/fasih-us-cli /tmp/voice "$L" /tmp/out/v2_t$i.wav s > /tmp/out/v2_t$i.log 2>&1; echo "SYN v2 t$i=$?"
+            DIAG=1 JOINS=1 FASIH_JOIN_SMOOTH=1 f/unit/bin/fasih-us-cli /tmp/voice "$L" /tmp/out/v3_t$i.wav s > /tmp/out/v3_t$i.log 2>&1; echo "SYN v3 t$i=$?"
+          done
+          grep -h 'halves\|vocoder ' /tmp/out/v*_t1.log | head -12
+          tail -3 /tmp/out/v1_t1.log
+          ls -l /tmp/out/*.wav | head -20
+      - name: metrics
+        run: |
+          python3 - <<'PY'
+          import base64, pathlib
+          pathlib.Path('/tmp/metrics.py').write_bytes(base64.b64decode('IiIiSm9pbiBtZXRyaWNzIGZvciBGYXNpaCB1bml0IHZvaWNlcy4KCnVzYWdlOiBtZXRyaWNzLnB5IERJUiBbT1VULmpzb25dCkZvciBldmVyeSBESVIvKi53YXYgdGhhdCBoYXMgYSBtYXRjaGluZyAqLndhdi5qb2lucyAoc2FtcGxlIHBvc2l0aW9ucyB3cml0dGVuIGJ5CmZhc2loLXVzLWNsaSB3aXRoIEpPSU5TPTEpLCBwcmludCBvbmUgSlNPTiBvYmplY3Qgd2l0aDoKICBkdXIsIG5fam9pbnMsIGxzZF9qb2luIChtZWFuL3A5NSksIGxzZF9jdHJsIChtZWFuL3A5NSksIHJtc19zdGVwX2pvaW4gKG1lYW4gZEIpLAogIHJtc19zdGVwX2N0cmwsIGhhcm0gKG1lZGlhbiBoYXJtb25pY2l0eSksIGhmOCwgaGYxMSAoZEIpLCBjbGlwCkpvaW4gcXVhbGl0eSBpcyB0aGUgbG9nLXNwZWN0cmFsIGRpc3RhbmNlIGFjcm9zcyB0aGUgYm91bmRhcnkgY29tcGFyZWQgd2l0aCB0aGUKc2FtZSBtZWFzdXJlIGF0IHJhbmRvbSBub24tam9pbiBwb3NpdGlvbnM6IGlmIHRoZSB2b2NvZGVyIHdvcmtzLCB0aGUgam9pbgpmaWd1cmVzIHNob3VsZCBjb21lIGRvd24gdG93YXJkIHRoZSBjb250cm9sIGZpZ3VyZXMuCiIiIgppbXBvcnQgZ2xvYiwganNvbiwgb3MsIHN5cwppbXBvcnQgbnVtcHkgYXMgbnAKaW1wb3J0IHNvdW5kZmlsZSBhcyBzZgoKU1IgPSAyNDAwMApXID0gMTIwICAgICAgICAgICMgNSBtcwpORkZUID0gNTEyCgoKZGVmIHNwZWMoeCk6CiAgICB4ID0geCAqIG5wLmhhbm5pbmcobGVuKHgpKQogICAgbSA9IG5wLmFicyhucC5mZnQucmZmdCh4LCBORkZUKSkKICAgIHJldHVybiBucC5sb2cobnAubWF4aW11bShtLCAxZS02KSkKCgpkZWYgbHNkKGEsIGIpOgogICAgbGEsIGxiID0gc3BlYyhhKSwgc3BlYyhiKQogICAgcmV0dXJuIGZsb2F0KG5wLnNxcnQobnAubWVhbigobGEgLSBsYikgKiogMikpKQoKCmRlZiBoYXJtKHgpOgogICAgIiIibWVkaWFuIG5vcm1hbGlzZWQgYXV0b2NvcnJlbGF0aW9uIHBlYWsgKDItMjAgbXMgbGFncykgb3ZlciAyMCBtcyBmcmFtZXMiIiIKICAgIGYsIGggPSA0ODAsIDQ4CiAgICB2YWxzID0gW10KICAgIGZvciBpIGluIHJhbmdlKDAsIGxlbih4KSAtIGYsIGYpOgogICAgICAgIGZyID0geFtpOmkgKyBmXQogICAgICAgIGZyID0gZnIgLSBmci5tZWFuKCkKICAgICAgICBlID0gZmxvYXQobnAuZG90KGZyLCBmcikpCiAgICAgICAgaWYgZSA8IDFlLTY6CiAgICAgICAgICAgIGNvbnRpbnVlCiAgICAgICAgYWMgPSBucC5jb3JyZWxhdGUoZnIsIGZyLCAiZnVsbCIpW2YgLSAxOl0KICAgICAgICB2YWxzLmFwcGVuZChmbG9hdChucC5tYXgoYWNbaDpoICsgNDMyXSkgLyBhY1swXSkpCiAgICByZXR1cm4gZmxvYXQobnAubWVkaWFuKHZhbHMpKSBpZiB2YWxzIGVsc2UgMC4wCgoKZGVmIGJhbmRfZGIoeCwgbG8sIGhpPU5vbmUpOgogICAgbSA9IG5wLmFicyhucC5mZnQucmZmdCh4ICogbnAuaGFubmluZyhsZW4oeCkpKSkgKiogMgogICAgZiA9IG5wLmZmdC5yZmZ0ZnJlcShsZW4oeCksIDEgLyBTUikKICAgIHRvdCA9IGZsb2F0KG0uc3VtKCkpICsgMWUtMTIKICAgIHNlbCA9IChmID49IGxvKSBpZiBoaSBpcyBOb25lIGVsc2UgKChmID49IGxvKSAmIChmIDwgaGkpKQogICAgcmV0dXJuIDEwICogbnAubG9nMTAoKGZsb2F0KG1bc2VsXS5zdW0oKSkgKyAxZS0xMikgLyB0b3QpCgoKZGVmIG1ldHJpY3MocGF0aCk6CiAgICB4LCBzciA9IHNmLnJlYWQocGF0aCwgZHR5cGU9ImZsb2F0MzIiLCBhbHdheXNfMmQ9RmFsc2UpCiAgICBpZiB4Lm5kaW0gPiAxOgogICAgICAgIHggPSB4Lm1lYW4oMSkKICAgIGpmID0gcGF0aCArICIuam9pbnMiCiAgICBqb2lucyA9IFtpbnQobCkgZm9yIGwgaW4gb3BlbihqZikgaWYgbC5zdHJpcCgpXSBpZiBvcy5wYXRoLmV4aXN0cyhqZikgZWxzZSBbXQogICAgam9pbnMgPSBbaiBmb3IgaiBpbiBqb2lucyBpZiBXIDw9IGogPD0gbGVuKHgpIC0gV10KICAgIG91dCA9IHsiY2xpcCI6IG9zLnBhdGguYmFzZW5hbWUocGF0aCksICJkdXIiOiByb3VuZChsZW4oeCkgLyBzciwgMiksICJuX2pvaW5zIjogbGVuKGpvaW5zKX0KICAgIGlmIGpvaW5zOgogICAgICAgIGxqID0gW2xzZCh4W2ogLSBXOmpdLCB4W2o6aiArIFddKSBmb3IgaiBpbiBqb2luc10KICAgICAgICByaiA9IFthYnMoMjAgKiBucC5sb2cxMCgobnAuc3FydChucC5tZWFuKHhbajpqICsgV10gKiogMikpICsgMWUtOSkgLyAobnAuc3FydChucC5tZWFuKHhbaiAtIFc6al0gKiogMikpICsgMWUtOSkpKSBmb3IgaiBpbiBqb2luc10KICAgICAgICBvdXRbImxzZF9qb2luIl0gPSByb3VuZChmbG9hdChucC5tZWFuKGxqKSksIDMpCiAgICAgICAgb3V0WyJsc2Rfam9pbl9wOTUiXSA9IHJvdW5kKGZsb2F0KG5wLnBlcmNlbnRpbGUobGosIDk1KSksIDMpCiAgICAgICAgb3V0WyJybXNfc3RlcF9qb2luIl0gPSByb3VuZChmbG9hdChucC5tZWFuKHJqKSksIDIpCiAgICBybmcgPSBucC5yYW5kb20uZGVmYXVsdF9ybmcoNykKICAgIGNhbmQgPSBucC5hcnJheShbcCBmb3IgcCBpbiBybmcuaW50ZWdlcnMoVywgbGVuKHgpIC0gVywgMjAwMCkgaWYgYWxsKGFicyhwIC0gaikgPiAyICogVyBmb3IgaiBpbiBqb2lucyldKSBpZiBqb2lucyBlbHNlIHJuZy5pbnRlZ2VycyhXLCBsZW4oeCkgLSBXLCA1MDApCiAgICBjYW5kID0gY2FuZFs6NTAwXQogICAgbGMgPSBbbHNkKHhbcCAtIFc6cF0sIHhbcDpwICsgV10pIGZvciBwIGluIGNhbmRdCiAgICByYyA9IFthYnMoMjAgKiBucC5sb2cxMCgobnAuc3FydChucC5tZWFuKHhbcDpwICsgV10gKiogMikpICsgMWUtOSkgLyAobnAuc3FydChucC5tZWFuKHhbcCAtIFc6cF0gKiogMikpICsgMWUtOSkpKSBmb3IgcCBpbiBjYW5kXQogICAgb3V0WyJsc2RfY3RybCJdID0gcm91bmQoZmxvYXQobnAubWVhbihsYykpLCAzKQogICAgb3V0WyJsc2RfY3RybF9wOTUiXSA9IHJvdW5kKGZsb2F0KG5wLnBlcmNlbnRpbGUobGMsIDk1KSksIDMpCiAgICBvdXRbInJtc19zdGVwX2N0cmwiXSA9IHJvdW5kKGZsb2F0KG5wLm1lYW4ocmMpKSwgMikKICAgIG91dFsiaGFybSJdID0gcm91bmQoaGFybSh4KSwgMykKICAgIG91dFsiaGY4Il0gPSByb3VuZChiYW5kX2RiKHgsIDgwMDApLCAxKQogICAgb3V0WyJoZjExIl0gPSByb3VuZChiYW5kX2RiKHgsIDExMDAwKSwgMSkKICAgIG91dFsicGVhayJdID0gcm91bmQoZmxvYXQobnAubWF4KG5wLmFicyh4KSkpLCAzKQogICAgcmV0dXJuIG91dAoKCmRlZiBtYWluKCk6CiAgICBkID0gc3lzLmFyZ3ZbMV0KICAgIHJvd3MgPSBbbWV0cmljcyhwKSBmb3IgcCBpbiBzb3J0ZWQoZ2xvYi5nbG9iKG9zLnBhdGguam9pbihkLCAiKi53YXYiKSkpXQogICAgZm9yIHIgaW4gcm93czoKICAgICAgICBwcmludChqc29uLmR1bXBzKHIpKQogICAgaWYgbGVuKHN5cy5hcmd2KSA+IDI6CiAgICAgICAganNvbi5kdW1wKHJvd3MsIG9wZW4oc3lzLmFyZ3ZbMl0sICJ3IiksIGluZGVudD0xKQoKCmlmIF9fbmFtZV9fID09ICJfX21haW5fXyI6CiAgICBtYWluKCkK'))
+          PY
+          python3 /tmp/metrics.py /tmp/out /tmp/rel/metrics.json | tee /tmp/rel/metrics.txt
+          for f in /tmp/out/*.wav; do b=$(basename "$f" .wav); ffmpeg -y -loglevel error -i "$f" -codec:a libmp3lame -b:a 96k -ar 24000 -ac 1 /tmp/rel/$b.mp3; done
+          ls -l /tmp/rel | head -30
+      - name: app path check
+        run: |
+          set +e
+          mkdir -p /tmp/data/voices
+          rm -rf /tmp/data/voices/KoreBig; cp -r /tmp/voice /tmp/data/voices/KoreBig
+          sed -i 's/^vocoder .*/vocoder 1/' /tmp/data/voices/KoreBig/weights.txt
+          RHVOICE_DATA_PATH=/tmp/data FASIH_VOCODER_DIR=/tmp/voc FASIH_ORT_LIB=$(cat /tmp/ortlib.txt) LD_LIBRARY_PATH="$PWD/f/build/rhvoice/b/src/core" f/build/rhvoice/b/src/test/RHVoice-test -p KoreBig -i /tmp/t/t3.txt -o /tmp/out/app_v1.wav -R 24000 > /tmp/out/app_v1.log 2>&1; echo "APP_V1=$?"
+          sed -i 's/^vocoder .*/vocoder 0/' /tmp/data/voices/KoreBig/weights.txt
+          RHVOICE_DATA_PATH=/tmp/data LD_LIBRARY_PATH="$PWD/f/build/rhvoice/b/src/core" f/build/rhvoice/b/src/test/RHVoice-test -p KoreBig -i /tmp/t/t3.txt -o /tmp/out/app_v0.wav -R 24000 > /tmp/out/app_v0.log 2>&1; echo "APP_V0=$?"
+          for f in /tmp/out/app_v0.wav /tmp/out/app_v1.wav; do python3 -c "import wave,sys;w=wave.open(sys.argv[1]);print(sys.argv[1], round(w.getnframes()/w.getframerate(),2),'s')" "$f" 2>/dev/null; done
+          for f in /tmp/out/app_v0.wav /tmp/out/app_v1.wav; do b=$(basename "$f" .wav); ffmpeg -y -loglevel error -i "$f" -codec:a libmp3lame -b:a 96k -ar 24000 -ac 1 /tmp/rel/$b.mp3; done
+          tail -3 /tmp/out/app_v1.log
+      - name: report
+        if: always()
+        run: |
+          { echo "## kore vocoder A/B"; echo "### vocoder files"; ls -l /tmp/voc; echo "### metrics"; cat /tmp/rel/metrics.txt 2>/dev/null; echo "### synth logs"; grep -h 'halves\|vocoder \|audio ' /tmp/out/v*_t1.log 2>/dev/null | head -20; echo "### app path"; tail -5 /tmp/out/app_v1.log 2>/dev/null; } >> "$GITHUB_STEP_SUMMARY" || true
+      - name: release
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd /tmp/rel
+          FILES=$(ls *.mp3 *.txt *.json 2>/dev/null | tr '\n' ' ')
+          echo "FILES: $FILES"
+          if [ -n "$FILES" ]; then
+            gh release delete kore-voc --yes --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 || true
+            gh release create kore-voc $FILES --repo "$GITHUB_REPOSITORY" --title "Kore vocoder A/B" --notes "Same sentences through vocoder 0, 1, 2 and waveform join smoothing"; echo "RELEASE=$?"
+          fi
+      - name: upload artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kore-voc
+          path: /tmp/rel/*
+          if-no-files-found: ignore
