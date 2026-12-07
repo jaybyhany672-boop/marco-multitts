@@ -1,0 +1,186 @@
+name: kore-post-eq
+on: workflow_dispatch
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: write
+    steps:
+      - name: free disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL 2>/dev/null
+          df -h / /tmp | tail -2; nproc
+      - name: checkout
+        uses: actions/checkout@v4
+      - name: python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake g++ make git pkg-config espeak-ng unzip ffmpeg zip
+          mkdir -p /tmp/bin
+          printf '#!/bin/sh\nexec /usr/bin/cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "$@"\n' > /tmp/bin/cmake
+          chmod +x /tmp/bin/cmake
+          python3 -m pip install -q --upgrade pip wheel "setuptools<81" > /tmp/pip0.log 2>&1; echo "PIP0_EXIT=$?"
+          python3 -m pip install -q numpy scipy > /tmp/pip1.log 2>&1; echo "PIP1_EXIT=$?"
+      - name: engine
+        run: |
+          export PATH=/tmp/bin:$PATH
+          git clone -q --depth 1 https://github.com/riadassoum/Fasih.git f
+          cd f && bash unit/build_engine.sh > /tmp/engine.log 2>&1; echo "ENGINE_EXIT=$?"; tail -3 /tmp/engine.log
+          ls -l unit/bin/ 2>/dev/null || true
+          ls -l build/rhvoice/b/src/test/RHVoice-test
+      - name: restore cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            /tmp/out/work
+            /tmp/out/voice
+            /tmp/out/corpus/text.tsv
+          key: kore-big-47752440625
+      - name: verify
+        run: |
+          mkdir -p /tmp/rel
+          ls -l /tmp/out/voice/KoreBig || echo "NO VOICE"
+          echo "mono $(ls /tmp/out/work/mono 2>/dev/null | wc -l) full $(ls /tmp/out/work/full 2>/dev/null | wc -l) text $(wc -l < /tmp/out/corpus/text.tsv 2>/dev/null || echo 0)"
+          du -sh /tmp/out/work /tmp/out/voice 2>/dev/null; df -h /tmp | tail -1
+      - name: gate script
+        run: |
+          cat > /tmp/gate.py <<'PYX'
+          import struct, sys, collections
+          V = sys.argv[1]
+          d = open(V + '/units.bin', 'rb').read()
+          n, nu, jd, nc, sr = struct.unpack_from('<IIIII', d, 8)
+          off = 28 + 4 * jd + 20 * nu
+          mask = (n + 7) // 8
+          fixed = 16 + nc + 2 * (jd + 1)
+          base = off + mask
+          phones = [l.strip() for l in open(V + '/phones.txt', encoding='utf-8') if l.strip()]
+          names = [l.split('\t')[0] for l in open(V + '/context.txt', encoding='utf-8') if l.strip()]
+          iw, ib, ip = names.index('pos_in_word_fw'), names.index('pos_in_word_bw'), names.index('phrase_pos_in_utt_fw')
+          tot = collections.Counter(); wf = collections.Counter(); wi = collections.Counter(); pi = collections.Counter()
+          utt = collections.defaultdict(set)
+          for i in range(n):
+              o = base + i * fixed
+              p, h, pad, u, a, b = struct.unpack_from('<HBBIII', d, o)
+              c = d[o + 16:o + 16 + nc]
+              tot[p] += 1; utt[p].add(u)
+              if c[ib] == 1: wf[p] += 1
+              if c[iw] == 1: wi[p] += 1
+              if c[ip] == 1: pi[p] += 1
+          print('voice', V)
+          print('units %d utts %d sr %d bytes %d nc %d jd %d' % (n, nu, sr, len(d), nc, jd))
+          print('%-5s %9s %9s %9s %9s %6s' % ('phone', 'units', 'wordfin', 'wordini', 'phr_ini', 'recs'))
+          weak = ['f', 'sh', 'j', 'S', 'Z', 'th', 'x']
+          order = list(phones)
+          for p in weak + [q for q in order if q not in weak]:
+              if p in ('pau', '') or p not in order:
+                  continue
+              i = order.index(p)
+              print('%-5s %9d %9d %9d %9d %6d' % (p, tot[i], wf[i], wi[i], pi[i], len(utt.get(i, ()))))
+          print('WEAK word-final: ' + ' '.join('%s=%d' % (p, wf[order.index(p)]) for p in weak if p in order))
+          PYX
+          python3 /tmp/gate.py /tmp/out/voice/KoreBig > /tmp/rel/audit-unpruned.txt 2>&1; echo "GATE_EXIT=$?"
+          head -30 /tmp/rel/audit-unpruned.txt
+      - name: pack unpruned
+        run: |
+          V=/tmp/out/voice/KoreBig
+          rm -rf /tmp/pack; mkdir -p /tmp/pack/KoreBig
+          for f in audio.opa context.txt layout.txt marks.bin models.bin phones.txt phonesim.txt units.bin voice.info weights.txt; do cp "$V/$f" /tmp/pack/KoreBig/ 2>/dev/null || echo "MISSING $f"; done
+          du -sb /tmp/pack/KoreBig | cut -f1
+          (cd /tmp/pack && zip -qr /tmp/rel/kore-final-unpruned.zip KoreBig); echo "ZIP_EXIT=$?"
+          ls -l /tmp/rel/kore-final-unpruned.zip
+      - name: prune
+        run: |
+          set +e
+          bash f/unit/prune_voice.sh /tmp/out KoreBig 4 > /tmp/prune.log 2>&1
+          echo "PRUNE_EXIT=$?"
+          tail -8 /tmp/prune.log
+          cp /tmp/prune.log /tmp/rel/prune.log
+          du -sb /tmp/out/voice/KoreBig; ls -l /tmp/out/voice/KoreBig
+      - name: gate pruned
+        run: |
+          python3 /tmp/gate.py /tmp/out/voice/KoreBig > /tmp/rel/audit-pruned.txt 2>&1; echo "GATE_EXIT=$?"
+          head -30 /tmp/rel/audit-pruned.txt
+      - name: pack pruned
+        run: |
+          V=/tmp/out/voice/KoreBig
+          rm -rf /tmp/pack; mkdir -p /tmp/pack/KoreBig
+          for f in audio.opa context.txt layout.txt marks.bin models.bin phones.txt phonesim.txt units.bin voice.info weights.txt; do cp "$V/$f" /tmp/pack/KoreBig/ 2>/dev/null || echo "MISSING $f"; done
+          du -sb /tmp/pack/KoreBig | cut -f1
+          (cd /tmp/pack && zip -qr /tmp/rel/kore-final.zip KoreBig); echo "ZIP_EXIT=$?"
+          ls -l /tmp/rel/kore-final.zip
+      - name: samples
+        run: |
+          set +e
+          cd f
+          mkdir -p /tmp/v /tmp/t /tmp/out /tmp/data/languages /tmp/data/voices
+          curl -sSL --retry 3 -o /tmp/v/voice.zip https://github.com/jaybyhany672-boop/marco-multitts/releases/download/kore-full/kore-full-voice.zip
+          unzip -q -o /tmp/v/voice.zip -d /tmp/v
+          ls -l /tmp/v/KoreFull | head -5
+          echo 'H4sIAP9YFWsC/+1d23KbyXHWdZ4CT0CTOizXqkpVLnOZV9iUfZELJ1Xxpsq3PICkSQL/T7zA1i53RQgCSEGgSFFPQr5N/un++jQzAGmnrHUsoMpeCof559DT0/N199cbv9n4zb/823d/+tfff/e73//3s7/Ja5Nfy/67ufnipf2d3t/afL71/FnvT8++wOt//vj9d//dPf7Z1/l6/m3vD9//xx9+/89b27/95tU3W1uvtjZebm+/ePXixT89W7/+4V9/3Nr4/k/f/22fkTb1Ny9pj29tv9r0/01/bm2+3Hq29erF5qvnr16+2N7u9v/zze3NZ73NL7n///jdf/7u3/9rucp57PP/p6/76cPwYf9heL94GPbuL7o/R/d33T+nD83D0f2Hh6aX/pm+8fDn3kO/+88uvnH1MOjdX3Z/XHf/Gz+0D8cPg4ez3v15953ue11b/dTkOP2ZPu91v0h/zruvHj6096e9h6Puje7r1Mr77stdE033efrtbveNcXp66tJB1+RZ99PUx/Sj7vdN1/oo/SA9LP2oeTjrPjpI39hJnaFf3t/SL+fUu93Uh/TmTXqze6Pt/r97c6P3sEfPzH+8wGO7ztOI33YNUJ/twzFNRmqdftzv/jzo+tW9Rx3MBkvzcpdm5T3NaZse3KPJTaO5n3Qf31CLTdePEX2te9he10CalUn3djdybiqt2UXvftZ9dkVdeZs+6Xpx/6n7H567QauXfty1N+S1OXwYpR/LYs+6t2gqMDS0eNI1nr8hSzaj5tr0oB7Wb4R1nvvF2RNJoHXqfjZKveh+xsuahkvzO6XxNSQg9I2L7qNW2trg8doSZSLRcOvnXR/SBJEM0DTd/9I18p6n6YL6OIEk75BwX+his8im1RqkMe7QlKQtMcKKNba0XdNDtIolxZLLWg27Ju7f0RwM06we055JHdtP7exh5fskUCdxkvEWOpDapT4fqkx2b1x2/6DFT8PA5GAcH2knojl+8hGNYdDT9Wl5407pnz/KVH3uOriPTXtqy9WnZ1GvW5LOtBmSaNCjPqendk2aaHQDpd2RVukXmpghVAJrCJ7qrk/0+7Sc+ibN4Xm3le+6T29pSw15e9iE8wyEzgzDbjiHfpqzYmHxCSqmruJq7UKnsaKDkqHlSBuelN5bFpcjSO0EW6N7qEjRET0mNSGaJa0lr/kc07VMCPa6ZiakBd1vaZRJH6Xx3JLCpUau6PNuoV9XJh5y6dUczf+VqMVuFd36XfFKOLXMMp7U5XEPun2fNcQuPQAK5Z0sRPeXqETSkwc8puIhc56art1DFjISQvyz+2XSASdpm2MRb1nPpAaevpDyVFONEE4+09CO3wDdMXFLi5cGsQ/x9lvapJwa6Xr7WoU4PbhHTx51/2x4kFNqfeA260alwT6kmWTgkidT+jcmlcDyBzV8RyO8gqh2K9rQ869I1+ymTe436cALID2BD9pD0kUisaqC75wSXTVTcde/Drt1Bs13Bq1Ivf5AMj4ys6IbFfeJJ5DkVo0GCFw6DVm7d42e8qzv2WkNyWlF3ULpbbCwXi/rfWPGxBHWEmdVel4aCX9J5RLCTyOjKXxn4sVdws7jqTtnhcCmQhjfNVbzDe+iPdGPrEx7tkMmtIJ8GpyR6Hpdf2UWxoYaXmm/1HcHLay39+jrqhR4E/ahms5IC5FGvmSN+vDnUsvTrB9ggRbclddy8o+cQWRWISuDAdsqCyj6Q9Pv7mSX5xXNqc5NR9hAl+WDnT5s1pDycFPW8O5Ik0aTTN0/5q2JtsV82SiPd7XYoGZM1Fh6uwewHTSzfZvJ2zHtAO5Ck2k9nuwFtZG+ccfHS3EW78vWFHugITP0g5yFx+EQLH9QWGxJu834AOtE988sWxcsbfrbmWguMQ691ZpmJkmjyH2awYa3wYZtDxFOXi4oypoWH5MCGrFukwNkAl1xYHcHOVpLixB64YgWpcX2mbB8UpN0lsyrZu7rYKVA6zZsD/iThZ6QBi7Kvq0eq0lM3ZEsJ1Q63Bs2NCYQiKRPGm82Z5/Y+qWJl5uIbpMkUnROnEV7bRAO/ksMCWPXHdWH/uHjexANy5+S1Um7hgz366Rq0f6PaSux0mjTzWqJ6oFa6b5B5uO1zJPdLHagmD6wcSwztYPLz0X6DW+zOYSX72S41vASp202cGrDXxmqm5GvDWqYuc14hw09Z+u5FVUOnYM/L2n+9JHHNOoRicWCL88tTuVhDztSFSU2Wpr6rg8nycyhdVzAes32bTajpn1IZvVScSHH74QHQJuHrjDZzYVPAQh3sBTvf+DlcNZ8ZQL5mXassWp8D319JuayGPlj/i4OOj01W38uFpd97OP8CuBvrXZqm2Y1FXLDapY1lb1JQiimjT8jTEXesYYnEythBDskvUkX+0MgV103JCgjmkU6QC9lF1EDmRUMoyk32T+ywJCdK6pgwYcR9V+BAHQaKhKKbJKP5FK3dkIwyKxno9QhFrTefZFJhXM21iDwP/Zr4+/C//Oi9P9srf0/X8T/s131/7z8Znu9878K/8/zX93/s7nd7f/M/7O1ufb/fBn/j5g6+3rNout1y5dpWA0A7D+S3T8DOtBGwLl+Lb4TaPcCGI7cS2Z8b2hggiaYhtwD6f45dbeDgRqBfQBsCRzeFWOGrZwpffkDv5mus8Fn1cJWnwF5oMcxatkkk7ZHVx4ylOWGKQhbAnpH8B8dyFWDryVsPKX5YnStD98V3cDk8n7ExlTCE8mp5TqAcdM98w7eLmrx4v6NXXf5njEXEG+jgNl5zvt0nxwCmEqr9A5XVrKksRj83Xxx2155P60vDNnDN3K7N7h9gSsBcIFWHG8wSNPN8I3znfGC4VY3yxxrbNyTpS1YUfjwnHpEDjmWQudI9ODbguavUXT8jO58dI+9gl/nQhEB+ucUN8gDHYfzl7U2M6UUFk5D7bh2mv0/3SRu2EXxDs3tO1N+1fQHgD0Iy1tgy9n1GN4wgrNx7xor5EGLiIt7N+4buYdnOBjj8BPvX1VMbAZQZ9+NFuLHi7uQWbbbUiM6Qq67BnaO0dRnqCHaA3s8/bg9NW4ZsDUZKmvjdMClcgnH3iK6aLkHOjtTQs4FiU77FhLNCHDufmFN2NAqG9wOFZm8mYwosISxc7hhULsNK4g580tG3/dDhG8lofgi5+oPYC85a0YsyAT6mNzhcBBMxE9/QXBW2jMR3clckgMH+mW+fB75EGcATwp5hUjeT4NjpK86fO5XrSrXFfUTV5c8KvLDz4Cjd3Of07C8CasSzh9B+qMvPpYJ0CTWWtr/OWBDOxZoEReY5RTUQI3uElTIagSPpl1gzht6uKBl8dauUiDnSjyDcokZLDmaNkwB3MA7POzl2MrSFVhUVFIW+GHhGzE64k5P3aiGo659a4jJLzSFjJykbrbBM7XA2beH/dnAV01hFB8MVREn+D4PMwLnbg55b+jDf0rv5tj+lI4BnM25x4NGxIjWlSgm0VRXii2baorGSC+cS4LkiAVCLZ479S8GASksVQbVMBYs5s96vh2Xzrr6cleWKsJefZtZ6axYK32O1Ui/4XOBBw9k9prPjcxSUV/vDDEzIRKlWXWysgUDP4fotrYSbXCuxo/D+yKspk6RMe/vqoXjIoGOsUZ37DZSW9bat+MFAn6HcKg5e9vZt5Tk2CxFFyyhz9ITMlto535VL+m1WJLw0Dltgs1oB+79ezoH5nAWvFXJP2ZzUSaRzorG4jB06CyeQx+usxAJF2dUC3XaKlqanfmXagRO3XYJ8SlDL4GwYUUsdlWf9vP9nOsgfvOdegJa06/+pnIiLlx1ePmfHWAkED/niUrf+gS/Fmne6CSZqMMg7d0Z7gQkMTvwQ+3zgeTkNsnjG/rBwjRITb20TzomqefXXomfw99zI/4enuBbE6B9RADcSa9I4b71agZrm8XtSWfscjMxV67TcnbP+ksvVLRF7qA1BpmR7O6ZTzv8qvOqp3/14KPP5hxSQtZzOKoHeo7ESxubCnewsY9Yen5RI2AuR42/5+JsdzeJ6+wKdefvu4iekiAlvQr5vmtY1SSPJYsbzqv8Jsb00G6gFbU9YX6PC5t7U/S3KkZjif+EI6YnT+NFImPISbL5zVjv02xBWmSuRvAaDcjZjyNDQk8hxYJlDHpw2GtsSB+m9kzvLIPc9+3dSRPo6LkFX5TxHx6eyG4kyyNQr6C33rBXlc3o1JULOKTem0pBJBZ6oPPuTJw9WQo9KZKN8zT8dmOd/7HO/yjx/1evXn67dgB8Dfj/i18b/99M3qYC/996scb/vwj+b+dvOpCj8SNxUjOPZPIRepMOHndWjtlSl19dIBYSsbNseOFiccVBawH2vMK9d+4gKIlhCRcVDnov788cIYKwGj1iXZsUwqZWJ6606Y7VjbDpFbBy420wQIhhbhTZIWOAcZEIU+OuWPlw3D11pnFYku+AWDFYnDTsHeoRR9/hm/MSByVLykcgCQwoZgNhKE1nMY26b0aIt4IZHCqI5dGqjxqKhotRoxe7QYxy0dUjA06ijC2PQ4K8+5KaYaNFdozNkjwCET0IGPdTNQFy37drLI+VAoTIKr/QgBma9SOJV3/PHhuyxNx99TOH0fllm8Gvw3baOLvhCqZMIYS4HsF2pCGfEYxFFvKtruMkD9AGsjXlMETq1KkEKGvclsQqu9vvDGF+mGAfcWZhhISj04zOa7sF12zfu8bE6R1vFN6wHMNNse0Q7tNyO9GDubUTycs4SpcDRjPTBSa+b4sLjSHBdnSHuLKIJX8FyTeFCest1ms3xyKmiOs/W+WQOBbnCcM+4QaT7bpKfHymEvoqTQCGfAzYsaJrcssYV4LXwq1wIpAOfeut6g3CdD5jXc+8K8ku78M4DSNsWbkIOw31k0UH+7fTrKjjZMMk/cBJiD6iIfjpyPD/A4H/OPhXVsZGW0v2WTXV5+7U4JTBIvUKUG6T+uMVHxJpTMMoOvJY8LumC2hqW4PgPIBJAlkewHvgzs84A7j3GSaHS7QqbS+iQ39GG7JBOnbG9+IIyQ7Mf9C3ZKs8yZElRP1mrXMm+dlpy+WIjWSHRgitzUF42hN0GDNYIKdfFZN2ji7Bt5Y2HK0TEduq2GlYevu46dAKXM0ugzPdMqcxdSN991S2Y8BZJPr8uLdku+i8hrjS9zz+EKVtsPEg7IifNK5TT6AGOU8tm021pfLfZgyXdZ74IT7ADzFcrnPjmSrh7fwWZsflABwJHuUtOkSdPMGGi1HP1QzVfcRlW7rnGTttZlC4F2Y/ZfsxC0LAw7B3/Ie/4Ixd2IculTQdte/YU8FA1m7m2vVymvmiSL0cmPFrsr5EBpu4qQB+Uqbb26rJutIy/axZc8EmLbyn2fd6SGYg502nSij+ghMmNUh/CiT1WOesVClHmkZZpArHU2+Ybf2WmnRxJWk9wtQOs/QJylHcr8zSOfK6aGaeoBtk5U28JoL0VpBqj+dXnLNqg+VQoCYk643FdXnKaaL0k4EcqAFWFnSWmvmITKLgXOIO1619XSJNHJ67uCxOHdNECecwyfIynL13rrkUY9EwppFjdnyUP9ipI6+T4HnUrrXFATcE8j4GjE6H9s+00K0cthnNgfrBFpyuw67ozCW+0P32NkaghOtB3REYDz5v5MOwyJDo4KuT1DEeQTp8TrMdYWkUK6HgNf67xn8r+G/3xxr//Srw35e/Pv77/OV2if+u47+/yKvM8eMcvcRocOFcsjgM+dKMaMkh+SzdAQ3g4ZxMP71LOHYPjiM613T5IduJP3tKicyk3+jlXbSE29RJAQ5vELpnHfXJhmJryfuO2iV1o3yIm4eQVankCPtC9VCkBbug3xCUlhm8N9S1H1YPjz6cG71Nht1WGTc+Ih1/5ulkxGw69enYzLhCIbYSFnto6cTZlN0hWGpOwbgILneW2uo5PHIxpjqXLoW87MVjM2OpoyAm2QMBxsQiDQTDKwEIIU8YIngLSN0EN5axy0qmtkJSbw0yh92/IzGMEpR04qxeez8ms+eYlbv0Scg+R68pLKvRFjfS5OPTfyhOmDwvOnTfNqzi8Ua3kU1jEPsnLNjQMO0ldBkL4BP7BGevGJC/mGUxLbSQ17C79x1wUNNedrWQG5DzXUwQzrG3jCMoS4A+5AxgvoWccvvq+iq/Sn26RXzU2IkpU3hMycwfRe4tNe3BuNHw1XvGCSS4SqpXg1XA8BEditzfFanjntymss7+0MBmgY60CEGCZ+cKO7017pgRJ7+TNoMoTZRiQhDWD3IqUEgVTbSQqPzIoNsBceBwIFnYgfmt9KMqzRDOxJxO3pdGY6nIgN8uBqZ+ZsADt8E8kPixJfAbVOO1pgSFNMKc94ZGn4Rh5RIs22h6OmeNR8gKu1y5OjxoR0PZExUb4ZS5sMEIpMwrNiUYZuUJDpo2YwCbalLKWHxJd3UNRDjUlS0YMyc0oDdpsXDDApbIaFb4EO/XDvjVaogRZcYwkyQDZiimfuQc2o1CNW1KZciwiiPt6FLwzX3HA64GQ1ewowaY89Di8K4RLX3GKmuu3rrAsoMHlWRS7AZC+sBYSIhWr/Q5EheubFlat2/bfN8us1zUmvwgKFdOJzXMQ3yNIY6kQ1KKNpbweq08QGkrCPfScYV5Ixq6GCtHj7fVszOQ2PkvqjdoCHRr8tSDlnuhvdx4RGPkNBzZgyVOFrQ2C9mXFz3HBikBpo1DwyuERoo254fpcbX9sbxriVjllrZcmsFfpG5EYYS8yep67eBI1FRAF6Yp5vEUbucDT3Gi/kJr4dTlxXp6OKdjh2L6jxQAhMUv0ur532KWgEybTU8l7jrj5SvYCh0Tjh20g5XUZIFQhfTL1FzeS4gulaaJY42y3CIkh65ZSP5mrzX+u8Z/a/jvt5vP15vua8B/X/36/B8vnpf47+bzNf77RfDfvygZuRJfVJgWBnqQfdADWfyQweAFm1eSaRcBOWmBOpEnPoOudB/JSBrLVNIeDHtZTJMbUCu8o0NNd4ddK4l7YwtabvmCoWmN3pUOAk+EsL6Tu5/N1RIqBuvKSWHs17gjPFqc5XAWyXVunv20SgLZwqdaK1+2dWZFMptbfXCq1vlRKsjqSSSVGALpeYTIwlJrG6OdKJoGZoSUfwuuOLGEwIwSt5r3e2wxr7j9y0S6iSppJ0O2b9nuSboZzxg6Ys+/MNIaXGHb6TSfUjfuastC6QCC7KVUGgJsD+WR3fdvDb/5hYR+GnP7r4FRjiw7TYhd+KNdi2J5n8fYeiAsJEQW6dI/KZH9skzKKjlHEWNykKHa1dUKDwtsj3fG+11subjZLN+g75h7rkJBA1IlwseehaIgcbPvC0rkWdCaiLxPfCGtpAUikVr4jArxQ9TmtUbjtBwPOtbM/ZGGWVv4cVZjwEcavxMyjOBe8g4oF7m6AwGdSfzyhZbvqCSOPymPe2IRLPbB0/O4efoy/iBCQQ1uWp3e7RRXL7JaxQIgkxicXHyVlw4Mu4siY9ZLblWHNzihjMioGsi7Uo5jbPDJE/itQlWHhqC6/Wz92XmXH9TNYxs7LdutYqDjDOhbHg6dIVS3bqEFP0qRg4CUppmnLk/b9uRAhcGQaZ2wrYxX3OBuCbi7Ngqyz5rgE9bjoxbBOWYZLDmTXJBgZBgwgTDubufFcFHG5zR7rIPAWXJuwxVk+YJIwx3A5YgnfIQ964FmFYURPFW66H0s34UJzqGWFxhEMGjgCssIFo2D14W3N/kBMngqSVsD0oxDftoy++lWi7TUE7fHFilZN1snGe/MMjsqDuOkZi7qBn+MRESN11uYmUIYDWMS4ZcWQO2iVUUp0hshlCCnExlICEVmTO0KtR2nFe049nnfn5KjpGLnDUq+I13QK8WAUTFl2RouwJA8Dx5bmcHCfWTc+W0VJI1qwJIZV5sfK2lhyjZD7LhstpJnwRuNMkTSfZOgZEBuoGwVVWGrTnLRsaVGNPw2SA/g7LYdO6IcWZfErzBe7ajQM/Kgx2aINW2LfJq5D5ttLPWFp+XUAks0wcoD1SPlZUkJSr1lnGwll9ExpTSNwAnRLAngznnLdCvuKVmFC6QPFCBVgsV4P8vyebLcnSOcgFdGbjFBepLkXMbI8bjrlaWfPe37fJkvKAwVt5dUMLDpWXG0kkvHp/qyGRQs0vKnZr7F/DdJk/P8WDlL0NpfsMb/1/j//wX/3365uY7//irw/29+/fjvza0K//fWGv//Ivh/Efd3BxN4xygPA/nxHm7Y4zofmLL7hbS4FkXgfuhZFM0HK6kot72Yf12JGKinM0olr7PUfhGpI4xgfSuuNKoiLVaUKeLkVuRRzXSGRPMwwwldQ/hpu1ZVB6WaKAqGG/xBTDud9bmnbIsWZTbjw5zMsqmSEEjhKpfRHfLFBrWgaETOuHqjhinQFdeHQUdXQn5h/EEqOpUx33Kvfw+HwLgkuhyiLJ4E5S39OlH0tRoD94PW2eUR1+uRXlQDUs3BlEJ03BrRTC7iRO1nvN16DzwAa+FcIB2fOc227zsm1pOiecO8DpyvYSgj2sPU7EiZ5I9KNRGgfJ+VDM4RIWDXmkcSj2hXJIO2R1JMkrMqZspVEsrlBbJCz7AnKyjsen6/Tx3JBXInAkOhK9xavYyvymtYOn0huF5yiynpZOz4/CYQ7X4dtLCahblGGlS2stc3fkM/bUh1gktr+cCglLFPr84h14wZOwc445OXekTchrItfIwCdAeWQJNVenRk5JFEFtdQE5EhJpC+/YnTbLNimXkKxNDoqh0ThLv6In1Et2/fhS/34k7qA3GcIBgQK92s8IE/EYTUmrMzFIKl4UgM/SeUvM5C4H3Or47tKapUopBbD97+pD4Fn9hsXqtBDLkf+BDbo4hprYquz0unZVlPyxUpvb3DzC/K4ixaNJMd0Ci4gp0hKH5QEUDIZ6slcvPzz032FQDWJrcgBJER0muv53XF98TpONYQ8B81eWpZDbtsMVpfeXyOnX9g1foKUXIlPmuHRKZSKzW8fUi65o+4vQN6LU1/KKiIPmoeyiy3BSsxIef1ZC8j5jI3XjRDh72lon+MeuFTdH9P9ckScaPUlKuI343KBzqKf02nb5hFxVWPtcrXoaEZCAP6cfMty5kK9qqVfmRNF8yEPQmS9mUftTZuUaI9T9gwotpG9dBHmLVG7GwJH8gLgbnjqg7uV0BVq27JsTmO018GWSziQZis5rHJclvc6lBmnX+sSceKkGkMA97zehgiUTt6zAsvBJa75SrXtU4juOWd0CmrOevr3B8yl2IbTMSBBHhzHkukhs58U68FQOc0HKkdCe24W8mbEVPxoyUVrOGeNf67xn/X+C/jv7/97boA5FeB/27/+vjv1lbJ/7z5zRr//SL4r8Qw2UW0RmnmjPuS+46CdPcR85HeOg0GemDPLPP+6TuI6+Usa6kUDhY2ZJbuaNqgmcBNjSYNlRiTRebSKsk0DOXQXdEpyXB7U9zCHQ+slEj3+fjxIgIrknNsXbWgHvKUw29iHAl/YZBXpoqZhW3PkpT1yu3ZAFrPmnmtAV0l45ygthOwr0wJod8PxeatPJrVfftsOcYF5my52Bnk5uiIy+Iq5z4slFejltlZVHRT0ocKCukAQCGIcYQE3iDPCEyOlgK+wtPQCcN4CaHInFIk26yMkhWWiUmVAUMpU71lhQMV3i4YMo6WeEOiKACYKhjLOQqPyqAhTrxdPtBiMHYpt0SIYUjWlRg5ACtWu8rEuowuU+jjRlI4gnfBxPFEEEhjKGk8a42vKnrSM15TEFY3y3bYJ34z0PrqD8NM+yVZXTKrislLaRtZJ7m+qlZofeiofBqkw/fxs9KSz1d6AvoRu0VlHNlM9U9ZP2sCs3UanxwpLaGiAxuZA+YAXKRzF628cHy5bbyXT+kWHHJ7kJGs8cbBc2FlAjt5vSi5LGix9oDInQQEIUwxIbqerUWgz2XtXgBCaWl0KH67YYHmbeUbTThZAvHLoVJuyL6WyMwsVbqu5YoaC77xfPN4GBW7qQl1jppCCjFeF+95p2eVUSgPuXW4iKoeN6ZymDtGAWGX13QBwIlTERrbFwSzHKlLUtnnZeTAsVG0SfJZFhSJnNbxVn60IYD6SFMgPrEzWiZYjAeLUY7kPBYBZ8yuAUMbKUZ0LuuSe/wepT57rWo14xv4CKTrzqFyhW2UE7lkVTrGJYmIGwx8DuYu9NwAoI93SLKbTYLf+r6E374aHKEWa+6D5MIHo9iYd0xWS3kuZShm54fFh8ZI9hUKbylrMLHK3MbKZc49fgzQ7S53jQe3Q8gD1MSSzC3EOsfCeftSTDmDnXNTLasRPMuipisRq3nzGftYKST+aarOXKcwgzv+DChHOMoOzutqcbqah37fN+o8xu4gs2Y9fWFJ2paR9j2CoKrPcYqMr3I/u9kSu4V7/5ncEyeZ4T5yJSp+1FSPPValnv84U/xuCQY9ZJ1yoRgN03cpG5fEFy0246C3ipgee7f1F4HIv+/toE8uJYbV6hoxWuO/fxX++6LEf7fW+O8XwX+3q/jvt9+s6T++Dvz3278D/o9us2f47+b2Gv/9MvjvcVb8WOuIzBG0GyyBGRfO8GGPPmtRzI3G4LpY4trQyMGG1MmpGOgC8vigvF4RlOjJCsiW2nNV49GDBW6sWs17rqFtU4mSOdBctVYRQiNnYw/8rcT4hozisjwUAU6XoCY8k2idBgU1PlqoM8w6LQ2jBCOEgF1i3DRPkR64AQzYIp2rLOZGsSr2xJCbvhcCMRycKsnT7xH6nVN2nAOGOYqTbwGdt5U7kYuK9KYlljTBhCc8cw6TfY25MYuesazTDNDcyK4nwWg+1mAsjUWRpP6Fgh6xbJdkQftvZrHRBozSfeNYhb/lqncuBjWLIfF1gN7o222Mo8ol28/kkat+OFHW0BCfLiSmFFR2w5VOgrQp+PFImcCJoDEZQMFjbpA7DIeBBx8qquMR0cuYrx0U02TBsHFhQrTc1HNwPGEyNQx4IrQx1YqIeX9dGStXmhQY6xGPsagXVHanKQIma2WdLEd/yczqhl0IhhiLnRcRvlkVxROLepuAoOEqA7otRaL1qRmY0/f0uMBvEIW+LbZsj4A+bBnL+dB6c3rTLIVFSTeSavtZQdbiCfSNvgZGt1mwJUEKd2CB8gi8S/GVwK5L57WqumP6MQhxTi02VgBQuTsIMDukpTss6/7gZo2jFCkL/QfO3aWHvFPv3CoVI0cKqiFIwSbHUSoB4xcMaHpcSvOFpS7tOykDt2u8/w6jLRYo5ysBm7Ys9NtiQ9sZgNBkJwZcDrL1CqsERo6VYmJOv12lhgJ3wwIQ71GCgGq8UJdg8Om7+NUKyqj7wQyEYQ0W7IbC3tFQt8txtcbIxKbwgJoWZmYNauMYZGFKGxtLBgf6jyazOg6EiCUdRkl/VnfXsk0SEf9AhsNeatWNPkK0KR9bNy2da67g6V5R8LAWtl4ZVVOrMFLQHNxQ50dKlAU9fmQBEsPCcs6Lgxl2Pch66+3emuE1DNHZsVrJoSdn4RKrB+bHO2ZCC9Gi/aVt+B9Ec7WO+41BwsTnwaDn8u5IGWVw+VjpHVBYMTuc3rmKpMLaXK8OTSbBpRV5KQPpYyof05Q3DOPO9ArRxFrNHPV8JufHB6VSdko9ST6c3P5OcIVMhLPcgINwxGzBmmGh3Djq8FYiMHEgKG/1pYDxoRB2xkPjxhmqOaLML64WnjhwKso85K3tqNLcBcP2X/egmrfywDlCXbbGstvLJzr6CitI1k4rXcSwlHo80A7OfaD2lsiiZ5Dw60hdh8NY3d7HGkQG87JHGRl/2SOLGCLP0x7OLsnpUJt6yfMl/zQdkKq8iqqJpPOPEEzR1JwIs3CiQCd+0Ayo0yyWo+8ruovCdmEA7vNLBB7Mo6ZZshHyBzfOQyFlqg8lYcMK2OLqItV71q6H9Wv9Wr/Wr/Vr/Vq/1q/1a/1av9av9Wv9WvH6X7KfIsgAyAAA' | base64 -d > /tmp/t/texts.tar.gz
+          tar xzf /tmp/t/texts.tar.gz -C /tmp/t
+          printf '%s\n' 'فِي. مِنْ. عَلَى. إِلَى. مَا. لَا. قَدْ. بَعْدَ. قَبْلَ. هَذَا الْبَيْتُ فِي مِصْرَ.' > /tmp/t/say_fn.txt
+          printf '%s\n' 'هَاتِفْ. عَرْشْ. بُرْجْ. قَمِيصْ. حَظْ. حَدَثْ. صَارِخْ.' > /tmp/t/say_fin.txt
+          ln -sfn "$PWD/lang/Arabic" /tmp/data/languages/Arabic
+          rm -rf /tmp/data/voices/KoreBig /tmp/data/voices/KoreFull
+          cp -r /tmp/out/voice/KoreBig /tmp/data/voices/KoreBig
+          cp -r /tmp/v/KoreFull /tmp/data/voices/KoreFull
+          export RHVOICE_DATA_PATH=/tmp/data
+          export LD_LIBRARY_PATH="$PWD/build/rhvoice/b/src/core"
+          B=./build/rhvoice/b/src/test/RHVoice-test
+          for i in 1 2 3 4 5 6 7 8; do
+            $B -p KoreBig -i /tmp/t/s$i.txt -o /tmp/out/s$i.wav -R 24000 > /tmp/out/s$i.log 2>&1; echo "SYN_s$i=$?"
+            ffmpeg -y -loglevel error -i /tmp/out/s$i.wav -codec:a libmp3lame -b:a 96k -ar 24000 -ac 1 /tmp/rel/kore-final-sample-$i.mp3
+          done
+          for n in fn fin; do
+            $B -p KoreBig -i /tmp/t/say_$n.txt -o /tmp/out/new_$n.wav -R 24000 > /tmp/out/new_$n.log 2>&1; echo "SYN_new_$n=$?"
+            ffmpeg -y -loglevel error -i /tmp/out/new_$n.wav -codec:a libmp3lame -b:a 96k -ar 24000 -ac 1 /tmp/rel/kore-final-$n.mp3
+            $B -p KoreFull -i /tmp/t/say_$n.txt -o /tmp/out/old_$n.wav -R 24000 > /tmp/out/old_$n.log 2>&1; echo "SYN_old_$n=$?"
+            ffmpeg -y -loglevel error -i /tmp/out/old_$n.wav -codec:a libmp3lame -b:a 96k -ar 24000 -ac 1 /tmp/rel/kore-old-$n.mp3
+          done
+          for w in /tmp/out/*.wav; do python3 -c "import wave,sys;w=wave.open(sys.argv[1]);print(sys.argv[1].split('/')[-1], round(w.getnframes()/w.getframerate(),2),'sec')" "$w"; done
+          ls -l /tmp/rel/*.mp3
+      - name: texture
+        run: |
+          python3 - > /tmp/rel/texture.txt <<'PY'
+          import glob, numpy as np, soundfile as sf
+          def hf8(p):
+              x, sr = sf.read(p, dtype="float32", always_2d=False)
+              if x.ndim > 1:
+                  x = x.mean(1)
+              m = np.abs(np.fft.rfft(x * np.hanning(len(x)))) ** 2
+              f = np.fft.rfftfreq(len(x), 1 / sr)
+              return 10 * np.log10((m[f >= 8000].sum() + 1e-12) / (m.sum() + 1e-12))
+          for p in sorted(glob.glob('/tmp/out/*.wav')):
+              print("TEXTURE", p.split('/')[-1], round(hf8(p), 1))
+          PY
+          cat /tmp/rel/texture.txt
+      - name: report
+        if: always()
+        run: |
+          { echo "## kore post"; echo "### verify"; ls -l /tmp/out/voice/KoreBig 2>/dev/null; echo "### texture"; grep TEXTURE /tmp/rel/*.txt 2>/dev/null; echo "### gate unpruned"; cat /tmp/rel/audit-unpruned.txt 2>/dev/null; echo "### prune"; tail -8 /tmp/prune.log 2>/dev/null; echo "### gate pruned"; cat /tmp/rel/audit-pruned.txt 2>/dev/null; echo "### files"; ls -l /tmp/rel; } >> "$GITHUB_STEP_SUMMARY"
+      - name: release
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd /tmp/rel
+          FILES=$(ls *.zip *.mp3 *.txt 2>/dev/null | tr '\n' ' ')
+          echo "FILES: $FILES"
+          if [ -n "$FILES" ]; then
+            gh release create kore-final $FILES --repo "$GITHUB_REPOSITORY" --title "Kore voice, tone-matched retrain" --notes "Premium Kore voice, old + new corpus (2335 clips, 21.05 h), Opus 24k hybrid"; echo "RELEASE_EXIT=$?"
+            echo "url: https://github.com/$GITHUB_REPOSITORY/releases/tag/kore-final"
+          else
+            echo "nothing to release"
+          fi
+      - name: upload artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kore-post
+          path: /tmp/rel/*
+          if-no-files-found: ignore
