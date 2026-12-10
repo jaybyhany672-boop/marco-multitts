@@ -91,9 +91,13 @@ jobs:
             mkdir -p "/tmp/out/data/voices/${{ inputs.voice }}"
             cp -r "$V"/* "/tmp/out/data/voices/${{ inputs.voice }}/"
             printf '%s\n' 'هَذَا نَصٌّ تَجْرِيبِيٌّ لِقِيَاسِ الصَّوْتِ، نَقْرَأُهُ بِنَفْسِ الْأُسْلُوبِ الَّذِي اعْتَمَدَهُ مَارْكُو. الْقِرَاءَةُ هَادِئَةٌ وَوَاضِحَةٌ، وَكُلُّ حَرْفٍ فِيهِ مَشْكُولٌ. فِي الصَّبَاحِ الْبَاكِرِ جَلَسَ عَلَى الشُّرْفَةِ يَقْرَأُ كِتَابًا قَدِيمًا، وَكَانَ صَوْتُ الْعَصَافِيرِ يَصِلُ إِلَيْهِ مِنْ بَعِيدٍ.' > /tmp/say.txt
-            RHVOICE_DATA_PATH=/tmp/out/data RHVOICE_CONFIG_PATH=/tmp/out/labelcfg LD_LIBRARY_PATH=$PWD/build/rhvoice/b/src/core ./build/rhvoice/b/src/test/RHVoice-test -p "${{ inputs.voice }}" -i /tmp/say.txt -o /tmp/sample.wav -R 24000 > /tmp/say.log 2>&1
-            echo "SAY_EXIT=$?"; tail -3 /tmp/say.log; ls -l /tmp/sample.wav
-            echo 'aW1wb3J0IG51bXB5IGFzIG5wLCBzb3VuZGZpbGUgYXMgc2YsIHB5d29ybGQgYXMgcHcKeCwgc3IgPSBzZi5yZWFkKCcvdG1wL3NhbXBsZS53YXYnKQp4ID0geC5tZWFuKDEpIGlmIHgubmRpbSA+IDEgZWxzZSB4CnggPSB4LmFzdHlwZShucC5mbG9hdDY0KQpwcmludCgnU0FNUExFX0RVUicsIHJvdW5kKGxlbih4KSAvIHNyLCAyKSwgJ1NSJywgc3IpCnByaW50KCdSTVNfREJGUycsIHJvdW5kKGZsb2F0KDIwICogbnAubG9nMTAobnAuc3FydCgoeCAqKiAyKS5tZWFuKCkpICsgMWUtMTIpKSwgMiksCiAgICAgICdQRUFLX0RCRlMnLCByb3VuZChmbG9hdCgyMCAqIG5wLmxvZzEwKG5wLmFicyh4KS5tYXgoKSArIDFlLTEyKSksIDIpKQpmMCwgdCA9IHB3LmhhcnZlc3QoeCwgc3IsIGYwX2Zsb29yPTYwLCBmMF9jZWlsPTQwMCkKdiA9IGYwW2YwID4gMF0KcHJpbnQoJ01FQU5fRjAnLCByb3VuZChmbG9hdCh2Lm1lYW4oKSksIDEpLCAnTUVESUFOX0YwJywgcm91bmQoZmxvYXQobnAubWVkaWFuKHYpKSwgMSksCiAgICAgICdWT0lDRURfUENUJywgcm91bmQoMTAwICogbGVuKHYpIC8gbGVuKGYwKSwgMSkpCg==' | base64 -d > /tmp/f0.py; python3 /tmp/f0.py
+            BIN=$(find build/rhvoice/b -type f -name 'RHVoice-test' | head -1); echo "TEST_BIN=$BIN"
+            set +e
+            RHVOICE_DATA_PATH=/tmp/out/data RHVOICE_CONFIG_PATH=/tmp/out/labelcfg LD_LIBRARY_PATH="$PWD/build/rhvoice/b/src/lib:$PWD/build/rhvoice/b/src/core" "$BIN" -p "${{ inputs.voice }}" -i /tmp/say.txt -o /tmp/sample.wav -R 24000 > /tmp/say.log 2>&1
+            echo "SAY_EXIT=$?"; tail -5 /tmp/say.log; ldd "$BIN" 2>&1 | grep -i "not found" || true
+            set -e
+            ls -l /tmp/sample.wav 2>/dev/null || true
+            echo 'aW1wb3J0IG51bXB5IGFzIG5wLCBzb3VuZGZpbGUgYXMgc2YsIHB5d29ybGQgYXMgcHcKeCwgc3IgPSBzZi5yZWFkKCcvdG1wL3NhbXBsZS53YXYnKQp4ID0geC5tZWFuKDEpIGlmIHgubmRpbSA+IDEgZWxzZSB4CnggPSB4LmFzdHlwZShucC5mbG9hdDY0KQpwcmludCgnU0FNUExFX0RVUicsIHJvdW5kKGxlbih4KSAvIHNyLCAyKSwgJ1NSJywgc3IpCnByaW50KCdSTVNfREJGUycsIHJvdW5kKGZsb2F0KDIwICogbnAubG9nMTAobnAuc3FydCgoeCAqKiAyKS5tZWFuKCkpICsgMWUtMTIpKSwgMiksCiAgICAgICdQRUFLX0RCRlMnLCByb3VuZChmbG9hdCgyMCAqIG5wLmxvZzEwKG5wLmFicyh4KS5tYXgoKSArIDFlLTEyKSksIDIpKQpmMCwgdCA9IHB3LmhhcnZlc3QoeCwgc3IsIGYwX2Zsb29yPTYwLCBmMF9jZWlsPTQwMCkKdiA9IGYwW2YwID4gMF0KcHJpbnQoJ01FQU5fRjAnLCByb3VuZChmbG9hdCh2Lm1lYW4oKSksIDEpLCAnTUVESUFOX0YwJywgcm91bmQoZmxvYXQobnAubWVkaWFuKHYpKSwgMSksCiAgICAgICdWT0lDRURfUENUJywgcm91bmQoMTAwICogbGVuKHYpIC8gbGVuKGYwKSwgMSkpCg==' | base64 -d > /tmp/f0.py; [ -s /tmp/sample.wav ] && python3 /tmp/f0.py || echo "no sample to measure"
             du -sh "/tmp/out/voice/${{ inputs.voice }}"; cat "/tmp/out/voice/${{ inputs.voice }}/voice.info" 2>/dev/null
           else
             echo "no voice to synthesize"
