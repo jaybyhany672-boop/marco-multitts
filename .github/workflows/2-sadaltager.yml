@@ -1,0 +1,123 @@
+name: sadaltager-train
+on:
+  workflow_dispatch:
+    inputs:
+      ids:
+        description: 'Drive zip file IDs, space separated'
+        required: true
+        default: ''
+      limit:
+        description: 'max clips (0 = all)'
+        default: '0'
+      voice:
+        description: 'voice name'
+        default: 'Sadaltager'
+      opus:
+        description: 'opus kbps'
+        default: '24'
+      workers:
+        description: 'workers'
+        default: '4'
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    permissions:
+      contents: write
+    steps:
+      - name: free disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL 2>/dev/null || true
+          df -h / /tmp | tail -2; nproc; free -g | head -2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake g++ make git pkg-config espeak-ng unzip ffmpeg
+          mkdir -p /tmp/bin
+          printf '#!/bin/sh\nexec /usr/bin/cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "$@"\n' > /tmp/bin/cmake
+          chmod +x /tmp/bin/cmake
+          python3 -m pip install -q --upgrade pip wheel
+          python3 -m pip install -q "setuptools<81" numpy scipy scikit-learn numba soundfile soxr pyworld pysptk onnxruntime
+          python3 -c "import numpy,scipy,sklearn,numba,soundfile,soxr,pyworld,pysptk; print('DEPS_OK')"
+      - name: engine
+        run: |
+          export PATH=/tmp/bin:$PATH
+          git clone -q --depth 1 https://github.com/riadassoum/Fasih.git f
+          cd f && bash unit/build_engine.sh > /tmp/engine.log 2>&1; echo "ENGINE_EXIT=$?"; tail -3 /tmp/engine.log
+          ls -l build/rhvoice/b/src/utils/RHVoice-make-hts-labels
+      - name: download
+        run: |
+          mkdir -p /tmp/dl /tmp/src
+          for id in ${{ inputs.ids }}; do
+            ok=0
+            for try in 1 2 3; do
+              curl -sSL --retry 2 --retry-delay 3 -o "/tmp/dl/$id.zip" "https://drive.usercontent.google.com/download?id=$id&export=download&confirm=t" && [ "$(head -c 2 "/tmp/dl/$id.zip")" = "PK" ] && ok=1 && break
+              echo "RETRY $id try $try"; sleep 3
+            done
+            [ "$ok" = 1 ] || echo "DOWNLOAD_FAIL $id"
+          done
+          for z in /tmp/dl/*.zip; do [ -e "$z" ] || continue; unzip -o -q "$z" -d /tmp/src || echo "UNZIP_FAIL $z"; done
+          echo "flac: $(ls -1 /tmp/src/clip_*.flac 2>/dev/null | wc -l) txt: $(ls -1 /tmp/src/clip_*.txt 2>/dev/null | wc -l)"
+          du -sh /tmp/src
+      - name: corpus
+        run: |
+          echo 'IyEvdXNyL2Jpbi9lbnYgcHl0aG9uMwoiIiJCdWlsZCBhIEZhc2loIHByZW1pdW0gY29ycHVzIGZyb20gY2xpcF9YWFhYLihmbGFjfHdhdikgKyBjbGlwX1hYWFgudHh0IHBhaXJzLiIiIgppbXBvcnQgZ2xvYiwganNvbiwgb3MsIHN5cwppbXBvcnQgbnVtcHkgYXMgbnAsIHNvdW5kZmlsZSBhcyBzZiwgc294cgoKU1JDLCBPVVQgPSBzeXMuYXJndlsxXSwgc3lzLmFyZ3ZbMl0KTUFYQ0ggPSBpbnQoc3lzLmFyZ3ZbM10pIGlmIGxlbihzeXMuYXJndikgPiAzIGVsc2UgOTAwCm9zLm1ha2VkaXJzKG9zLnBhdGguam9pbihPVVQsICJ3YXZzIiksIGV4aXN0X29rPVRydWUpCgpkZWYgdHJpbSh4LCB0aHI9MC4wMDQsIHBhZD0wLjA1KToKICAgIGlkeCA9IG5wLndoZXJlKG5wLmFicyh4KSA+IHRocilbMF0KICAgIGlmIGxlbihpZHgpID09IDA6CiAgICAgICAgcmV0dXJuIHgKICAgIGEgPSBtYXgoMCwgaWR4WzBdIC0gaW50KHBhZCAqIDI0MDAwKSkKICAgIGIgPSBtaW4obGVuKHgpLCBpZHhbLTFdICsgaW50KHBhZCAqIDI0MDAwKSArIDEpCiAgICByZXR1cm4geFthOmJdCgptZXRhLCBza2lwcGVkLCBkdXIgPSBbXSwgW10sIDAuMApmb3IgZiBpbiBzb3J0ZWQoZ2xvYi5nbG9iKG9zLnBhdGguam9pbihTUkMsICJjbGlwXyoiKSkpOgogICAgaWYgbm90IGYubG93ZXIoKS5lbmRzd2l0aCgoIi5mbGFjIiwgIi53YXYiKSk6CiAgICAgICAgY29udGludWUKICAgIGNpZCA9IG9zLnBhdGguYmFzZW5hbWUoZikucnNwbGl0KCIuIiwgMSlbMF0KICAgIHRwID0gb3MucGF0aC5qb2luKFNSQywgY2lkICsgIi50eHQiKQogICAgaWYgbm90IG9zLnBhdGguZXhpc3RzKHRwKToKICAgICAgICBza2lwcGVkLmFwcGVuZCgoY2lkLCAibm9fdGV4dCIpKTsgY29udGludWUKICAgIHRleHQgPSAiICIuam9pbihvcGVuKHRwLCBlbmNvZGluZz0idXRmLTgiKS5yZWFkKCkuc3BsaXQoKSkKICAgIGlmIG5vdCB0ZXh0OgogICAgICAgIHNraXBwZWQuYXBwZW5kKChjaWQsICJlbXB0eSIpKTsgY29udGludWUKICAgIGlmIGxlbih0ZXh0KSA+IE1BWENIOgogICAgICAgIHNraXBwZWQuYXBwZW5kKChjaWQsICJsb25nXyVkIiAlIGxlbih0ZXh0KSkpOyBjb250aW51ZQogICAgeCwgc3IgPSBzZi5yZWFkKGYsIGFsd2F5c18yZD1GYWxzZSkKICAgIGlmIGdldGF0dHIoeCwgIm5kaW0iLCAxKSA+IDE6CiAgICAgICAgeCA9IHgubWVhbihheGlzPTEpCiAgICBpZiBzciAhPSAyNDAwMDoKICAgICAgICB4ID0gc294ci5yZXNhbXBsZSh4LCBzciwgMjQwMDAsICJWSFEiKQogICAgeCA9IHRyaW0oeCkKICAgIGlmIGxlbih4KSAvIDI0MDAwLjAgPCAxLjA6CiAgICAgICAgc2tpcHBlZC5hcHBlbmQoKGNpZCwgInNob3J0IikpOyBjb250aW51ZQogICAgc2Yud3JpdGUob3MucGF0aC5qb2luKE9VVCwgIndhdnMiLCBjaWQgKyAiLndhdiIpLCB4LmFzdHlwZSgiZmxvYXQzMiIpLCAyNDAwMCwgc3VidHlwZT0iUENNXzE2IikKICAgIG1ldGEuYXBwZW5kKGNpZCArICJ8IiArIHRleHQpCiAgICBkdXIgKz0gbGVuKHgpIC8gMjQwMDAuMApvcGVuKG9zLnBhdGguam9pbihPVVQsICJtZXRhZGF0YS5jc3YiKSwgInciLCBlbmNvZGluZz0idXRmLTgiKS53cml0ZSgiXG4iLmpvaW4obWV0YSkgKyAiXG4iKQpwcmludChqc29uLmR1bXBzKHsiY2xpcHMiOiBsZW4obWV0YSksICJtaW51dGVzIjogcm91bmQoZHVyIC8gNjAsIDIpLAogICAgICAgICAgICAgICAgICAiYXZnX3NlYyI6IHJvdW5kKGR1ciAvIGxlbihtZXRhKSwgMSkgaWYgbWV0YSBlbHNlIDAsCiAgICAgICAgICAgICAgICAgICJza2lwcGVkX24iOiBsZW4oc2tpcHBlZCksICJza2lwcGVkIjogc2tpcHBlZFs6MTVdfSwgZW5zdXJlX2FzY2lpPUZhbHNlKSkK' | base64 -d > /tmp/bc.py
+          LIM="${{ inputs.limit }}"
+          if [ "$LIM" != "0" ]; then
+            ls /tmp/src/clip_*.flac | sort | tail -n +$((LIM+1)) | while read -r f; do b=$(basename "$f" .flac); rm -f "$f" "/tmp/src/$b.txt"; done
+          fi
+          echo "using flac: $(ls -1 /tmp/src/clip_*.flac 2>/dev/null | wc -l)"
+          python3 /tmp/bc.py /tmp/src /tmp/corpus 900 | tee /tmp/corpus.log
+          echo "CORPUS_EXIT=$?"
+          wc -l /tmp/corpus/metadata.csv
+      - name: train
+        run: |
+          export PATH=/tmp/bin:$PATH
+          cd f
+          /usr/bin/time -f 'WALL %e s' bash -c 'WORKERS=${{ inputs.workers }} OPUS_KBPS=${{ inputs.opus }} bash train_premium_voice.sh ${{ inputs.voice }} /tmp/corpus /tmp/out Arabic male' > /tmp/train.log 2>&1
+          echo "TRAIN_EXIT=$?"
+          grep -E '^== ' /tmp/train.log | tail -20
+          tail -12 /tmp/train.log
+          du -sh "/tmp/out/voice/${{ inputs.voice }}" || true
+      - name: sample
+        if: always()
+        run: |
+          V="/tmp/out/voice/${{ inputs.voice }}"
+          if [ -s "$V/units.bin" ]; then
+            mkdir -p "/tmp/out/data/voices/${{ inputs.voice }}"
+            cp -r "$V"/* "/tmp/out/data/voices/${{ inputs.voice }}/"
+            printf '%s\n' 'هَذَا نَصٌّ تَجْرِيبِيٌّ لِقِيَاسِ الصَّوْتِ، نَقْرَأُهُ بِنَفْسِ الْأُسْلُوبِ الَّذِي اعْتَمَدَهُ مَارْكُو. الْقِرَاءَةُ هَادِئَةٌ وَوَاضِحَةٌ، وَكُلُّ حَرْفٍ فِيهِ مَشْكُولٌ. فِي الصَّبَاحِ الْبَاكِرِ جَلَسَ عَلَى الشُّرْفَةِ يَقْرَأُ كِتَابًا قَدِيمًا، وَكَانَ صَوْتُ الْعَصَافِيرِ يَصِلُ إِلَيْهِ مِنْ بَعِيدٍ.' > /tmp/say.txt
+            RHVOICE_DATA_PATH=/tmp/out/data RHVOICE_CONFIG_PATH=/tmp/out/labelcfg LD_LIBRARY_PATH=$PWD/build/rhvoice/b/src/core ./build/rhvoice/b/src/test/RHVoice-test -p "${{ inputs.voice }}" -i /tmp/say.txt -o /tmp/sample.wav -R 24000 > /tmp/say.log 2>&1
+            echo "SAY_EXIT=$?"; tail -3 /tmp/say.log; ls -l /tmp/sample.wav
+            echo 'aW1wb3J0IG51bXB5IGFzIG5wLCBzb3VuZGZpbGUgYXMgc2YsIHB5d29ybGQgYXMgcHcKeCwgc3IgPSBzZi5yZWFkKCcvdG1wL3NhbXBsZS53YXYnKQp4ID0geC5tZWFuKDEpIGlmIHgubmRpbSA+IDEgZWxzZSB4CnggPSB4LmFzdHlwZShucC5mbG9hdDY0KQpwcmludCgnU0FNUExFX0RVUicsIHJvdW5kKGxlbih4KSAvIHNyLCAyKSwgJ1NSJywgc3IpCnByaW50KCdSTVNfREJGUycsIHJvdW5kKGZsb2F0KDIwICogbnAubG9nMTAobnAuc3FydCgoeCAqKiAyKS5tZWFuKCkpICsgMWUtMTIpKSwgMiksCiAgICAgICdQRUFLX0RCRlMnLCByb3VuZChmbG9hdCgyMCAqIG5wLmxvZzEwKG5wLmFicyh4KS5tYXgoKSArIDFlLTEyKSksIDIpKQpmMCwgdCA9IHB3LmhhcnZlc3QoeCwgc3IsIGYwX2Zsb29yPTYwLCBmMF9jZWlsPTQwMCkKdiA9IGYwW2YwID4gMF0KcHJpbnQoJ01FQU5fRjAnLCByb3VuZChmbG9hdCh2Lm1lYW4oKSksIDEpLCAnTUVESUFOX0YwJywgcm91bmQoZmxvYXQobnAubWVkaWFuKHYpKSwgMSksCiAgICAgICdWT0lDRURfUENUJywgcm91bmQoMTAwICogbGVuKHYpIC8gbGVuKGYwKSwgMSkpCg==' | base64 -d > /tmp/f0.py; python3 /tmp/f0.py
+            du -sh "/tmp/out/voice/${{ inputs.voice }}"; cat "/tmp/out/voice/${{ inputs.voice }}/voice.info" 2>/dev/null
+          else
+            echo "no voice to synthesize"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sadaltager-voice
+          path: |
+            /tmp/out/voice/${{ inputs.voice }}
+            /tmp/sample.wav
+          if-no-files-found: ignore
+      - name: release
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          V="/tmp/out/voice/${{ inputs.voice }}"
+          if [ -s "$V/units.bin" ]; then
+            rm -rf /tmp/pack && mkdir -p "/tmp/pack/${{ inputs.voice }}"
+            for f in units.bin marks.bin models.bin audio.opa voice.info weights.txt phonesim.txt phones.txt context.txt layout.txt; do cp "$V/$f" "/tmp/pack/${{ inputs.voice }}/" 2>/dev/null || echo "MISSING $f"; done
+            cd /tmp/pack && zip -qr "/tmp/${{ inputs.voice }}-voice.zip" "${{ inputs.voice }}" && ls -l "/tmp/${{ inputs.voice }}-voice.zip"
+            [ -f /tmp/sample.wav ] && zip -qj "/tmp/${{ inputs.voice }}-voice.zip" /tmp/sample.wav
+            gh release delete "${{ inputs.voice }}-voice" --yes --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 || true
+            gh release create "${{ inputs.voice }}-voice" "/tmp/${{ inputs.voice }}-voice.zip" --repo "$GITHUB_REPOSITORY" --title "Sadaltager voice" --notes "Premium Sadaltager voice" || echo "RELEASE_FAIL"
+          else
+            echo "no voice to package"
+          fi
