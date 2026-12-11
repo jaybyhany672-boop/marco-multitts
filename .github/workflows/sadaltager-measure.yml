@@ -78,6 +78,23 @@ jobs:
             cat "$V/weights.txt"
           fi
           VOICE="${{ inputs.voice }}" bash /tmp/say.sh /tmp/sample_full.wav
+      - name: short sample
+        run: |
+          printf '%s\n' 'الطَّقْسُ الْيَوْمَ جَمِيلٌ وَالسَّمَاءُ صَافِيَةٌ، وَالْهَوَاءُ بَارِدٌ قَلِيلًا فِي الصَّبَاحِ.' > /tmp/say2.txt
+          cp /tmp/say.txt /tmp/say_probe.txt
+          cp /tmp/say2.txt /tmp/say.txt
+          VOICE="${{ inputs.voice }}" bash /tmp/say.sh /tmp/sample_short.wav
+          cp /tmp/say_probe.txt /tmp/say.txt
+      - name: upload samples
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sadaltager-samples
+          path: |
+            /tmp/sample_full.wav
+            /tmp/sample_short.wav
+            /tmp/sample_pruned.wav
+          if-no-files-found: ignore
       - name: prune
         if: ${{ inputs.prune == '1' }}
         run: |
