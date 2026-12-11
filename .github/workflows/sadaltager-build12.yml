@@ -1,0 +1,161 @@
+name: sadaltager-build12
+on:
+  workflow_dispatch:
+    inputs:
+      ids:
+        description: 'Drive zip file IDs, space separated'
+        default: '15VI319DidzoqnXcsB_Y2sIGtruf00w7E 1b0WJMLiY4nlqa3ZJ2PasUMhc136mAn5Z 17VmAapLWJpaLL0PQGXgBVButMAN9AY31 1pFlu8cpQfqs8F5SpO51FQQmpYHDorqlX 1kdQn2DeCq7y1bWwi9uD3IGpW5yPTxib_ 10QaTj0FA2hAqhrHM4wbm_yLmYfkaKL1o 1Pn0HDZeLtEtofC_YG-fi2wBN6yQVLjn1 11Brfgjxu43Bill40Rxls6laOm7ymfLw_ 1GvV63Pt2PEGCnV0cTGgiJts1UjgQfhXV 1yK8Ec0kKmVW-WuOeCIjLTYX_FD0y-DgE 1InJOA5b6i3YMQv9I-a32TILH1UEanDWJ 1rcI6tr5GOiGp8i97dFYQWTX7j78nFvzo 1PPyLuMI4Da6uG1xgAUFGqGfFWXb2IUq8 1uctTwsZzR9ea3q3Yzhncpli5-f5P6T1I 1cf2aiZ9jWYJVp5RMCYLieR4emzcnsrVj 1RckfJEotIfRPYmZ7KLj3Q79yEZEJqd29 1G0mlLZubN9TojEzzd7D5XlWt6pPJcRvT 1HLhJ0ga2SbU42zITOmQV7PVayqvabgKU 10AZnkTjLvsEqyQ_Iw3E5yrgGzVjTvr6Z 1mdHEV9x9vhthU3PnSHEdmRy-rR4WnczF 1hqiLaHTSC8f-NxICnCcHVFpRjHghV-PN 1BggGdkhdmk8RPl0FuYgf_t87KJ9xSvhG 1mF4-YGDoJpaZ-qudeOH_7MpYVsob_t3J 1ra43wBLq14S7ZUTT8vw3zWM88_-oyTlb 1oRNvSKP5xojXTWACogw1YkFKDOO3SEJn 1T0_85iDiCwbQTYD-2hhxTuOtlvlrmwjO 1vSP0KS7UEAtsDjHtj7TGaGNxPo2gLWUc 1jnM5YRsiKgdEyyq9WAPuHx_BsK-coGp5 1kGLwthDPEVGjBteJzynYZqCt6AF53NPQ'
+      hours:
+        description: 'target hours for the subset'
+        default: '12'
+      opus:
+        description: 'opus kbps'
+        default: '16'
+      workers:
+        description: 'workers'
+        default: '4'
+      voice:
+        description: 'voice name'
+        default: 'Sadaltager'
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - name: free disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL 2>/dev/null || true
+          df -h / /tmp | tail -2; nproc; free -g | head -2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake g++ make git pkg-config espeak-ng unzip ffmpeg
+          mkdir -p /tmp/bin
+          printf '#!/bin/sh\nexec /usr/bin/cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "$@"\n' > /tmp/bin/cmake
+          chmod +x /tmp/bin/cmake
+          python3 -m pip install -q --upgrade pip wheel
+          python3 -m pip install -q "setuptools<81" numpy scipy scikit-learn numba soundfile soxr pyworld pysptk onnxruntime
+          python3 -c "import numpy,scipy,sklearn,numba,soundfile,soxr,pyworld,pysptk; print('DEPS_OK')"
+      - name: engine
+        run: |
+          export PATH=/tmp/bin:$PATH
+          git clone -q --depth 1 https://github.com/riadassoum/Fasih.git f
+          cd f && bash unit/build_engine.sh > /tmp/engine.log 2>&1; echo "ENGINE_EXIT=$?"; tail -3 /tmp/engine.log
+          ls -l build/rhvoice/b/src/lib/libRHVoice.so unit/bin/fasih-us-usage 2>&1
+          find build/rhvoice/b -type f -name 'RHVoice-test' | head -3
+      - name: download
+        run: |
+          mkdir -p /tmp/dl /tmp/src
+          for id in ${{ inputs.ids }}; do
+            ok=0
+            for try in 1 2 3; do
+              curl -sSL --retry 2 --retry-delay 3 -o "/tmp/dl/$id.zip" "https://drive.usercontent.google.com/download?id=$id&export=download&confirm=t" && [ "$(head -c 2 "/tmp/dl/$id.zip")" = "PK" ] && ok=1 && break
+              echo "RETRY $id try $try"; sleep 3
+            done
+            [ "$ok" = 1 ] || echo "DOWNLOAD_FAIL $id"
+          done
+          for z in /tmp/dl/*.zip; do [ -e "$z" ] || continue; unzip -o -q "$z" -d /tmp/src || echo "UNZIP_FAIL $z"; rm -f "$z"; done
+          echo "clips: $(ls -1 /tmp/src/clip_*.txt 2>/dev/null | wc -l)"
+          du -sh /tmp/src; df -h /tmp | tail -1
+      - name: select
+        run: |
+          set +e
+          echo 'IiIiUGljayBhIHN1YnNldCBvZiB0aGUgY29ycHVzIGNsaXBzIGZvciBjb3ZlcmFnZTogZXZlcnkgbGV0dGVyIGluIGluaXRpYWwvbWVkaWFsL2ZpbmFsL2lzb2xhdGVkCnBvc2l0aW9uLCBldmVyeSBkaWFjcml0aWMgKGFuZCBzaGFkZGEgY29tYm9zKSwgaGFtemEgZm9ybXMsIHRhIG1hcmJ1dGEsIGFsaWYgbWFxc3VyYSwgc2VudGVuY2UgZm9ybQoocXVlc3Rpb24vZXhjbGFtYXRpb24vc3RhdGVtZW50KSBhbmQgYSBzcHJlYWQgb2YgY2xpcCBsZW5ndGhzLiBHcmVlZHkgd2VpZ2h0ZWQgc2V0IGNvdmVyLiIiIgppbXBvcnQgZ2xvYiwganNvbiwgb3MsIHN1YnByb2Nlc3MsIHN5cwoKU1JDID0gc3lzLmFyZ3ZbMV0gICAgICAgICAgICAgICAgICAgICAjIGZvbGRlciB3aXRoIGNsaXBfKi50eHQgYW5kIGNsaXBfKi57ZmxhYyx3YXYsb3B1cyxvZ2d9CkhPVVJTID0gZmxvYXQoc3lzLmFyZ3ZbMl0pIGlmIGxlbihzeXMuYXJndikgPiAyIGVsc2UgMTIuMApPVVQgPSBzeXMuYXJndlszXSBpZiBsZW4oc3lzLmFyZ3YpID4gMyBlbHNlICIvdG1wL3NlbGVjdGVkLnR4dCIKCkxFVFRFUlMgPSBzZXQoItin2KjYqtir2KzYrdiu2K/YsNix2LLYs9i02LXYtti32LjYudi62YHZgtmD2YTZhdmG2YfZiNmK2KnZidih2KPYpdii2KTYptmxIikKTUFSS1MgPSBzZXQoIlx1MDY0Ylx1MDY0Y1x1MDY0ZFx1MDY0ZVx1MDY0Zlx1MDY1MFx1MDY1MVx1MDY1Mlx1MDY3MCIpClRBVFdFRUwgPSAiXHUwNjQwIgoKZGVmIGZlYXRzKHRleHQpOgogICAgZiA9IHNldCgpCiAgICB3b3JkcyA9IFt3IGZvciB3IGluIHRleHQuc3BsaXQoKSBpZiB3XQogICAgZm9yIHcgaW4gd29yZHM6CiAgICAgICAgdyA9IHcucmVwbGFjZShUQVRXRUVMLCAiIikKICAgICAgICBsZXR0ZXJzID0gWyhpLCBjKSBmb3IgaSwgYyBpbiBlbnVtZXJhdGUodykgaWYgYyBpbiBMRVRURVJTXQogICAgICAgIG4gPSBsZW4obGV0dGVycykKICAgICAgICBmb3IgaywgKGksIGMpIGluIGVudW1lcmF0ZShsZXR0ZXJzKToKICAgICAgICAgICAgcG9zID0gImlzbyIgaWYgbiA9PSAxIGVsc2UgKCJpbmkiIGlmIGsgPT0gMCBlbHNlICgiZmluIiBpZiBrID09IG4gLSAxIGVsc2UgIm1lZCIpKQogICAgICAgICAgICBmLmFkZCgiTDolczolcyIgJSAoYywgcG9zKSkKICAgICAgICAgICAgbWFya3MgPSBbXQogICAgICAgICAgICBqID0gaSArIDEKICAgICAgICAgICAgd2hpbGUgaiA8IGxlbih3KSBhbmQgd1tqXSBpbiBNQVJLUzoKICAgICAgICAgICAgICAgIG1hcmtzLmFwcGVuZCh3W2pdKTsgaiArPSAxCiAgICAgICAgICAgIGlmIG1hcmtzOgogICAgICAgICAgICAgICAgZi5hZGQoIk06JXM6JXMiICUgKGMsICIiLmpvaW4obWFya3MpKSkKICAgICAgICAgICAgZWxzZToKICAgICAgICAgICAgICAgIGYuYWRkKCJNOiVzOi0iICUgYykKICAgIHQgPSB0ZXh0LnN0cmlwKCkKICAgIGYuYWRkKCJUOnEiIGlmIHQuZW5kc3dpdGgoKCI/IiwgIlx1MDYxZiIpKSBlbHNlICgiVDplIiBpZiB0LmVuZHN3aXRoKCIhIikgZWxzZSAiVDpzIikpCiAgICByZXR1cm4gZgoKZGVmIGR1cihwYXRoKToKICAgIHRyeToKICAgICAgICBvID0gc3VicHJvY2Vzcy5ydW4oWyJmZnByb2JlIiwgIi12IiwgImVycm9yIiwgIi1zaG93X2VudHJpZXMiLCAiZm9ybWF0PWR1cmF0aW9uIiwgIi1vZiIsICJjc3Y9cD0wIiwgcGF0aF0sCiAgICAgICAgICAgICAgICAgICAgICAgICAgIGNhcHR1cmVfb3V0cHV0PVRydWUsIHRleHQ9VHJ1ZSwgdGltZW91dD02MCkuc3Rkb3V0LnN0cmlwKCkuc3BsaXRsaW5lcygpCiAgICAgICAgZCA9IGZsb2F0KG9bMF0pCiAgICAgICAgaWYgZCA+IDA6CiAgICAgICAgICAgIHJldHVybiBkCiAgICBleGNlcHQgRXhjZXB0aW9uOgogICAgICAgIHBhc3MKICAgIHRyeToKICAgICAgICByZXR1cm4gb3MucGF0aC5nZXRzaXplKHBhdGgpIC8gNDAwMC4wICAgICAjIH4zMiBrYnBzIG9wdXMKICAgIGV4Y2VwdCBFeGNlcHRpb246CiAgICAgICAgcmV0dXJuIDAuMAoKaXRlbXMgPSBbXQpmb3IgdHAgaW4gc29ydGVkKGdsb2IuZ2xvYihvcy5wYXRoLmpvaW4oU1JDLCAiY2xpcF8qLnR4dCIpKSk6CiAgICBjaWQgPSBvcy5wYXRoLmJhc2VuYW1lKHRwKVs6LTRdCiAgICBhdWRpbyA9IE5vbmUKICAgIGZvciBleHQgaW4gKCJmbGFjIiwgIndhdiIsICJvcHVzIiwgIm9nZyIpOgogICAgICAgIHAgPSBvcy5wYXRoLmpvaW4oU1JDLCBjaWQgKyAiLiIgKyBleHQpCiAgICAgICAgaWYgb3MucGF0aC5leGlzdHMocCk6CiAgICAgICAgICAgIGF1ZGlvID0gcDsgYnJlYWsKICAgIGlmIG5vdCBhdWRpbzoKICAgICAgICBjb250aW51ZQogICAgdGV4dCA9ICIgIi5qb2luKG9wZW4odHAsIGVuY29kaW5nPSJ1dGYtOCIpLnJlYWQoKS5zcGxpdCgpKQogICAgaWYgbm90IHRleHQ6CiAgICAgICAgY29udGludWUKICAgIGl0ZW1zLmFwcGVuZCh7ImlkIjogY2lkLCAiYXVkaW8iOiBhdWRpbywgInRleHQiOiB0ZXh0LCAiZiI6IGZlYXRzKHRleHQpfSkKZm9yIGl0IGluIGl0ZW1zOgogICAgaXRbImQiXSA9IGR1cihpdFsiYXVkaW8iXSkKaXRlbXMgPSBbaSBmb3IgaSBpbiBpdGVtcyBpZiBpWyJkIl0gPiAwXQoKYWxsZiA9IHNldCgpCmZvciBpdCBpbiBpdGVtczoKICAgIGFsbGYgfD0gaXRbImYiXQp0YXJnZXQgPSBIT1VSUyAqIDM2MDAuMApjaG9zZW4sIGNvdmVyZWQsIHRvdGFsID0gW10sIHNldCgpLCAwLjAKcG9vbCA9IGxpc3QoaXRlbXMpCndoaWxlIHRvdGFsIDwgdGFyZ2V0IGFuZCBwb29sOgogICAgYmVzdCwgYmVzdHNjb3JlID0gTm9uZSwgLTEuMAogICAgZm9yIGl0IGluIHBvb2w6CiAgICAgICAgbmV3ID0gbGVuKGl0WyJmIl0gLSBjb3ZlcmVkKQogICAgICAgIHNjb3JlID0gKG5ldyArIDAuMDUpIC8gKGl0WyJkIl0gKiogMC41KSAgICAgICMgdmFsdWUgcGVyIHNlY29uZCwgc29mdGVuZWQKICAgICAgICBpZiBzY29yZSA+IGJlc3RzY29yZToKICAgICAgICAgICAgYmVzdCwgYmVzdHNjb3JlID0gaXQsIHNjb3JlCiAgICBpZiBiZXN0IGlzIE5vbmU6CiAgICAgICAgYnJlYWsKICAgIGNob3Nlbi5hcHBlbmQoYmVzdCk7IGNvdmVyZWQgfD0gYmVzdFsiZiJdOyB0b3RhbCArPSBiZXN0WyJkIl07IHBvb2wucmVtb3ZlKGJlc3QpCgojIHRvcCB1cCB0byB0aGUgdGFyZ2V0IHdpdGggdGhlIHNob3J0ZXN0IHVudXNlZCBjbGlwcyB0aGF0IGFkZCBub3RoaW5nIG5ldyBvbmx5IGlmIGNvdmVyYWdlIGlzIGV4aGF1c3RlZAp3aGlsZSB0b3RhbCA8IHRhcmdldCAqIDAuOTggYW5kIHBvb2w6CiAgICBwb29sLnNvcnQoa2V5PWxhbWJkYSB4OiB4WyJkIl0pCiAgICBpdCA9IHBvb2wucG9wKDApCiAgICBjaG9zZW4uYXBwZW5kKGl0KTsgdG90YWwgKz0gaXRbImQiXQoKd2l0aCBvcGVuKE9VVCwgInciKSBhcyBmOgogICAgZm9yIGl0IGluIHNvcnRlZChjaG9zZW4sIGtleT1sYW1iZGEgeDogeFsiaWQiXSk6CiAgICAgICAgZi53cml0ZShpdFsiaWQiXSArICJcbiIpCgptaXNzID0gc29ydGVkKGFsbGYgLSBjb3ZlcmVkKQpxID0gc3VtKDEgZm9yIGMgaW4gY2hvc2VuIGlmICJUOnEiIGluIGNbImYiXSkKZSA9IHN1bSgxIGZvciBjIGluIGNob3NlbiBpZiAiVDplIiBpbiBjWyJmIl0pCmRzID0gc29ydGVkKGNbImQiXSBmb3IgYyBpbiBjaG9zZW4pCnByaW50KGpzb24uZHVtcHMoewogICAgImNsaXBzX3RvdGFsIjogbGVuKGl0ZW1zKSwgImNsaXBzX2Nob3NlbiI6IGxlbihjaG9zZW4pLAogICAgImhvdXJzIjogcm91bmQodG90YWwgLyAzNjAwLjAsIDIpLAogICAgImZlYXR1cmVzX3RvdGFsIjogbGVuKGFsbGYpLCAiZmVhdHVyZXNfY292ZXJlZCI6IGxlbihjb3ZlcmVkKSwgImZlYXR1cmVzX21pc3NpbmciOiBsZW4obWlzcyksCiAgICAibWlzc2luZ19zYW1wbGUiOiBtaXNzWzo0MF0sCiAgICAicXVlc3Rpb25zIjogcSwgImV4Y2xhbWF0aW9ucyI6IGUsICJzdGF0ZW1lbnRzIjogbGVuKGNob3NlbikgLSBxIC0gZSwKICAgICJkdXJfbWluIjogcm91bmQoZHNbMF0sIDEpIGlmIGRzIGVsc2UgMCwgImR1cl9tZWRpYW4iOiByb3VuZChkc1tsZW4oZHMpIC8vIDJdLCAxKSBpZiBkcyBlbHNlIDAsCiAgICAiZHVyX21heCI6IHJvdW5kKGRzWy0xXSwgMSkgaWYgZHMgZWxzZSAwLAp9LCBlbnN1cmVfYXNjaWk9RmFsc2UsIGluZGVudD0xKSkK' | base64 -d > /tmp/sel.py
+          python3 /tmp/sel.py /tmp/src ${{ inputs.hours }} /tmp/selected.txt | tee /tmp/select.log
+          echo "SELECTED $(wc -l < /tmp/selected.txt)"
+          head -5 /tmp/selected.txt
+      - name: corpus
+        run: |
+          set +e
+          echo 'aW1wb3J0IGdsb2IsIGpzb24sIG9zLCBzeXMKaW1wb3J0IG51bXB5IGFzIG5wLCBzb3VuZGZpbGUgYXMgc2YsIHNveHIKU1JDLCBTRUxGLCBPVVQgPSBzeXMuYXJndlsxXSwgc3lzLmFyZ3ZbMl0sIHN5cy5hcmd2WzNdCmlkcyA9IFtsLnN0cmlwKCkgZm9yIGwgaW4gb3BlbihTRUxGLCBlbmNvZGluZz0idXRmLTgiKSBpZiBsLnN0cmlwKCldCm9zLm1ha2VkaXJzKG9zLnBhdGguam9pbihPVVQsICJ3YXZzIiksIGV4aXN0X29rPVRydWUpCmRlZiB0cmltKHgsIHRocj0wLjAwNCwgcGFkPTAuMDUpOgogICAgaWR4ID0gbnAud2hlcmUobnAuYWJzKHgpID4gdGhyKVswXQogICAgaWYgbGVuKGlkeCkgPT0gMDoKICAgICAgICByZXR1cm4geAogICAgYSA9IG1heCgwLCBpZHhbMF0gLSBpbnQocGFkICogMjQwMDApKTsgYiA9IG1pbihsZW4oeCksIGlkeFstMV0gKyBpbnQocGFkICogMjQwMDApICsgMSkKICAgIHJldHVybiB4W2E6Yl0KbWV0YSA9IFtdOyBkdXIgPSAwLjA7IHNraXBwZWQgPSBbXQpmb3IgY2lkIGluIGlkczoKICAgIHRwID0gb3MucGF0aC5qb2luKFNSQywgY2lkICsgIi50eHQiKQogICAgaWYgbm90IG9zLnBhdGguZXhpc3RzKHRwKToKICAgICAgICBza2lwcGVkLmFwcGVuZCgoY2lkLCAibm9fdGV4dCIpKTsgY29udGludWUKICAgIHRleHQgPSAiICIuam9pbihvcGVuKHRwLCBlbmNvZGluZz0idXRmLTgiKS5yZWFkKCkuc3BsaXQoKSkKICAgIGlmIG5vdCB0ZXh0OgogICAgICAgIHNraXBwZWQuYXBwZW5kKChjaWQsICJlbXB0eSIpKTsgY29udGludWUKICAgIGF1ZGlvID0gTm9uZQogICAgZm9yIGV4dCBpbiAoImZsYWMiLCAid2F2IiwgIm9wdXMiLCAib2dnIik6CiAgICAgICAgcCA9IG9zLnBhdGguam9pbihTUkMsIGNpZCArICIuIiArIGV4dCkKICAgICAgICBpZiBvcy5wYXRoLmV4aXN0cyhwKToKICAgICAgICAgICAgYXVkaW8gPSBwOyBicmVhawogICAgaWYgbm90IGF1ZGlvOgogICAgICAgIHNraXBwZWQuYXBwZW5kKChjaWQsICJub19hdWRpbyIpKTsgY29udGludWUKICAgIGlmIGF1ZGlvLmVuZHN3aXRoKCgiLm9wdXMiLCAiLm9nZyIpKToKICAgICAgICB3ID0gb3MucGF0aC5qb2luKFNSQywgY2lkICsgIi5jb252LndhdiIpCiAgICAgICAgaWYgbm90IG9zLnBhdGguZXhpc3RzKHcpOgogICAgICAgICAgICBvcy5zeXN0ZW0oImZmbXBlZyAtdiBlcnJvciAteSAtaSAnJXMnIC1hYyAxIC1hciAyNDAwMCAnJXMnIiAlIChhdWRpbywgdykpCiAgICAgICAgYXVkaW8gPSB3CiAgICB4LCBzciA9IHNmLnJlYWQoYXVkaW8sIGFsd2F5c18yZD1GYWxzZSkKICAgIGlmIGdldGF0dHIoeCwgIm5kaW0iLCAxKSA+IDE6CiAgICAgICAgeCA9IHgubWVhbihheGlzPTEpCiAgICBpZiBzciAhPSAyNDAwMDoKICAgICAgICB4ID0gc294ci5yZXNhbXBsZSh4LCBzciwgMjQwMDAsICJWSFEiKQogICAgeCA9IHRyaW0oeCkKICAgIGlmIGxlbih4KSAvIDI0MDAwLjAgPCAxLjA6CiAgICAgICAgc2tpcHBlZC5hcHBlbmQoKGNpZCwgInNob3J0IikpOyBjb250aW51ZQogICAgc2Yud3JpdGUob3MucGF0aC5qb2luKE9VVCwgIndhdnMiLCBjaWQgKyAiLndhdiIpLCB4LmFzdHlwZSgiZmxvYXQzMiIpLCAyNDAwMCwgc3VidHlwZT0iUENNXzE2IikKICAgIG1ldGEuYXBwZW5kKGNpZCArICJ8IiArIHRleHQpCiAgICBkdXIgKz0gbGVuKHgpIC8gMjQwMDAuMApvcGVuKG9zLnBhdGguam9pbihPVVQsICJtZXRhZGF0YS5jc3YiKSwgInciLCBlbmNvZGluZz0idXRmLTgiKS53cml0ZSgiXG4iLmpvaW4obWV0YSkgKyAiXG4iKQpwcmludCgiQ09SUFVTIiwganNvbi5kdW1wcyh7ImNsaXBzIjogbGVuKG1ldGEpLCAiaG91cnMiOiByb3VuZChkdXIgLyAzNjAwLjAsIDIpLCAic2tpcHBlZF9uIjogbGVuKHNraXBwZWQpLCAic2tpcHBlZCI6IHNraXBwZWRbOjEwXX0sIGVuc3VyZV9hc2NpaT1GYWxzZSkpCg==' | base64 -d > /tmp/corpus.py
+          python3 /tmp/corpus.py /tmp/src /tmp/selected.txt /tmp/corpus | tee /tmp/corpus.log
+          wc -l /tmp/corpus/metadata.csv; du -sh /tmp/corpus; df -h /tmp | tail -1
+      - name: train
+        run: |
+          set +e
+          export PATH=/tmp/bin:$PATH
+          cd f
+          /usr/bin/time -f 'WALL %e s' bash -c 'WORKERS=${{ inputs.workers }} OPUS_KBPS=${{ inputs.opus }} bash train_premium_voice.sh ${{ inputs.voice }} /tmp/corpus /tmp/out Arabic male' > /tmp/train.log 2>&1
+          echo "TRAIN_EXIT=$?"
+          grep -E '^== ' /tmp/train.log | tail -20
+          tail -12 /tmp/train.log
+          V="/tmp/out/voice/${{ inputs.voice }}"
+          echo "BEFORE audio.opa $(stat -c%s "$V/audio.opa") units.bin $(stat -c%s "$V/units.bin") marks.bin $(stat -c%s "$V/marks.bin") models.bin $(stat -c%s "$V/models.bin")"
+      - name: prune
+        run: |
+          set +e
+          cd "$GITHUB_WORKSPACE/f"
+          V="/tmp/out/voice/${{ inputs.voice }}"
+          if [ -s "$V/units.bin" ]; then
+            bash unit/prune_voice.sh /tmp/out "${{ inputs.voice }}" ${{ inputs.workers }} 2>&1 | tail -8
+            echo "AFTER audio.opa $(stat -c%s "$V/audio.opa") units.bin $(stat -c%s "$V/units.bin") marks.bin $(stat -c%s "$V/marks.bin") models.bin $(stat -c%s "$V/models.bin")"
+          else
+            echo "NO_VOICE_TO_PRUNE"
+          fi
+      - name: measure and match
+        run: |
+          set +e
+          set -u
+          V="/tmp/out/voice/${{ inputs.voice }}"
+          D="/tmp/out/data/voices/${{ inputs.voice }}"
+          mkdir -p "$D"
+          cp -r "$V"/* "$D"/
+          echo 'aW1wb3J0IHN5cywgbnVtcHkgYXMgbnAsIHNvdW5kZmlsZSBhcyBzZiwgcHl3b3JsZCBhcyBwdwpwID0gc3lzLmFyZ3ZbMV0KeCwgc3IgPSBzZi5yZWFkKHApCnggPSB4Lm1lYW4oMSkgaWYgeC5uZGltID4gMSBlbHNlIHgKeCA9IHguYXN0eXBlKG5wLmZsb2F0NjQpCmR1ciA9IGxlbih4KSAvIHNyCnJtcyA9IDIwICogbnAubG9nMTAobnAuc3FydCgoeCAqKiAyKS5tZWFuKCkpICsgMWUtMTIpCnBlYWsgPSAyMCAqIG5wLmxvZzEwKG5wLmFicyh4KS5tYXgoKSArIDFlLTEyKQpmID0gMjQwOyBuID0gbGVuKHgpIC8vIGYKZSA9IG5wLnNxcnQoKHhbOm4gKiBmXS5yZXNoYXBlKG4sIGYpICoqIDIpLm1lYW4oMSkgKyAxZS0xMikKYWN0ID0gZSA+IGUubWF4KCkgKiAxMCAqKiAoLTQwIC8gMjApCnNlZyA9IG5wLmNvbmNhdGVuYXRlKFt4W2kgKiBmOihpICsgMSkgKiBmXSBmb3IgaSBpbiBucC53aGVyZShhY3QpWzBdXSkKYXJtcyA9IDIwICogbnAubG9nMTAobnAuc3FydCgoc2VnICoqIDIpLm1lYW4oKSkgKyAxZS0xMikKc3QgPSBhY3Quc3VtKCkgKiBmIC8gc3IKZjAsIHQgPSBwdy5oYXJ2ZXN0KHgsIHNyLCBmMF9mbG9vcj02MCwgZjBfY2VpbD00MDApCnYgPSBmMFtmMCA+IDBdCndpbiA9IGludCgwLjA0ICogc3IpOyBob3AgPSBpbnQoMC4wMiAqIHNyKTsgYWMgPSBbXQpsbywgaGkgPSBpbnQoc3IgLyA0MDApLCBpbnQoc3IgLyA2MCkKZm9yIGkgaW4gcmFuZ2UoMCwgbGVuKHgpIC0gd2luLCBob3ApOgogICAgZnIgPSB4W2k6aSArIHdpbl0KICAgIGlmIG5wLnNxcnQoKGZyICoqIDIpLm1lYW4oKSkgPCAwLjAxOgogICAgICAgIGNvbnRpbnVlCiAgICBmciA9IGZyIC0gZnIubWVhbigpCiAgICBjID0gbnAuY29ycmVsYXRlKGZyLCBmciwgJ2Z1bGwnKVt3aW4gLSAxOl0KICAgIHMgPSBjW2xvOmhpXQogICAgaWYgbGVuKHMpID09IDA6CiAgICAgICAgY29udGludWUKICAgIGsgPSBpbnQobnAuYXJnbWF4KHMpKSArIGxvCiAgICBpZiBjW2tdID4gMC4zICogY1swXToKICAgICAgICBhYy5hcHBlbmQoc3IgLyBrKQphYyA9IG5wLmFycmF5KGFjKQpwcmludCgiTUVBU1VSRSAlcyBEVVIgJS4yZiBSTVNfREJGUyAlLjJmIEFDVElWRV9STVNfREJGUyAlLjJmIFBFQUtfREJGUyAlLjJmIFNQRUVDSF9USU1FICUuMmYgUFdfTUVBTl9GMCAlLjFmIFBXX01FRElBTl9GMCAlLjFmIEFDX01FQU5fRjAgJS4xZiBBQ19NRURJQU5fRjAgJS4xZiBWT0lDRURfUENUICUuMWYiICUgKAogICAgcCwgZHVyLCBybXMsIGFybXMsIHBlYWssIHN0LCAodi5tZWFuKCkgaWYgbGVuKHYpIGVsc2UgMC4wKSwgKG5wLm1lZGlhbih2KSBpZiBsZW4odikgZWxzZSAwLjApLAogICAgKGFjLm1lYW4oKSBpZiBsZW4oYWMpIGVsc2UgMC4wKSwgKG5wLm1lZGlhbihhYykgaWYgbGVuKGFjKSBlbHNlIDAuMCksIDEwMC4wICogbGVuKHYpIC8gbWF4KDEsIGxlbihmMCkpKSkK' | base64 -d > /tmp/m.py
+          echo 'aW1wb3J0IHN5cwpwLCByYXRlLCBsdmwgPSBzeXMuYXJndlsxXSwgZmxvYXQoc3lzLmFyZ3ZbMl0pLCBmbG9hdChzeXMuYXJndlszXSkKbGluZXMgPSBbbC5yc3RyaXAoIlxuIikgZm9yIGwgaW4gb3BlbihwLCBlbmNvZGluZz0idXRmLTgiKSBpZiBsLnN0cmlwKCldCmxpbmVzID0gW2wgZm9yIGwgaW4gbGluZXMgaWYgbm90IChsLnN0YXJ0c3dpdGgoInJhdGUgIikgb3IgbC5zdGFydHN3aXRoKCJsZXZlbF9kYiAiKSldCmxpbmVzICs9IFsicmF0ZSAlLjNmIiAlIHJhdGUsICJsZXZlbF9kYiAlLjFmIiAlIGx2bF0Kb3BlbihwLCAidyIsIGVuY29kaW5nPSJ1dGYtOCIpLndyaXRlKCJcbiIuam9pbihsaW5lcykgKyAiXG4iKQpwcmludCgiQVBQTElFRCByYXRlICUuM2YgbGV2ZWxfZGIgJS4xZiIgJSAocmF0ZSwgbHZsKSkK' | base64 -d > /tmp/apply.py
+          echo 'IyEvYmluL2Jhc2gKc2V0IC11Ck9VVD0kMQpjZCAiJEdJVEhVQl9XT1JLU1BBQ0UvZiIgfHwgZXhpdCAxCkJJTj0kKGZpbmQgYnVpbGQvcmh2b2ljZS9iIC10eXBlIGYgLW5hbWUgJ1JIVm9pY2UtdGVzdCcgfCBoZWFkIC0xKQplY2hvICJURVNUX0JJTj0kQklOIgpleHBvcnQgUkhWT0lDRV9EQVRBX1BBVEg9L3RtcC9vdXQvZGF0YSBSSFZPSUNFX0NPTkZJR19QQVRIPS90bXAvY2ZnCmV4cG9ydCBMRF9MSUJSQVJZX1BBVEg9IiRQV0QvYnVpbGQvcmh2b2ljZS9iL3NyYy9saWI6JFBXRC9idWlsZC9yaHZvaWNlL2Ivc3JjL2NvcmUiCnNldCArZQoiJEJJTiIgLXAgIiRWT0lDRSIgLWkgL3RtcC9zYXkudHh0IC1vICIkT1VUIiAtUiAyNDAwMCA+IC90bXAvc2F5LmxvZyAyPiYxCmVjaG8gIlNBWV9FWElUPSQ/Igp0YWlsIC01IC90bXAvc2F5LmxvZwpsZGQgIiRCSU4iIDI+JjEgfCBncmVwIC1pICdub3QgZm91bmQnIHx8IHRydWUKc2V0IC1lCmlmIFsgLXMgIiRPVVQiIF07IHRoZW4gcHl0aG9uMyAvdG1wL20ucHkgIiRPVVQiOyBlbHNlIGVjaG8gIk5PX1NBTVBMRV9XQVYiOyBmaQo=' | base64 -d > /tmp/say.sh
+          export VOICE="${{ inputs.voice }}"
+          printf '%s\n' 'هَذَا نَصٌّ تَجْرِيبِيٌّ لِقِيَاسِ الصَّوْتِ، نَقْرَأُهُ بِنَفْسِ الْأُسْلُوبِ الَّذِي اعْتَمَدَهُ مَارْكُو. الْقِرَاءَةُ هَادِئَةٌ وَوَاضِحَةٌ، وَكُلُّ حَرْفٍ فِيهِ مَشْكُولٌ. فِي الصَّبَاحِ الْبَاكِرِ جَلَسَ عَلَى الشُّرْفَةِ يَقْرَأُ كِتَابًا قَدِيمًا، وَكَانَ صَوْتُ الْعَصَافِيرِ يَصِلُ إِلَيْهِ مِنْ بَعِيدٍ.' > /tmp/say.txt
+          python3 /tmp/apply.py "$D/weights.txt" 1.0 0.0
+          bash /tmp/say.sh /tmp/p1.wav 2>&1 | tee /tmp/p1.log
+          A=$(grep -o 'ACTIVE_RMS_DBFS [-0-9.]*' /tmp/p1.log | awk '{print $2}' | head -1)
+          echo "PASS1_ACTIVE=${A:-none}"
+          if [ -n "${A:-}" ]; then
+            D2=$(python3 -c "print(round(-17.52 - float('$A'), 2))")
+            echo "LEVEL_DB=$D2"
+            python3 /tmp/apply.py "$D/weights.txt" 1.0 "$D2"
+            bash /tmp/say.sh /tmp/sample_full.wav 2>&1 | tee /tmp/p2.log
+          else
+            cp /tmp/p1.wav /tmp/sample_full.wav 2>/dev/null || true
+          fi
+          printf '%s\n' 'الطَّقْسُ الْيَوْمَ جَمِيلٌ وَالسَّمَاءُ صَافِيَةٌ، وَالْهَوَاءُ بَارِدٌ قَلِيلًا فِي الصَّبَاحِ.' > /tmp/say.txt
+          bash /tmp/say.sh /tmp/sample_short.wav 2>&1 | tee /tmp/p3.log
+          for f in sample_full sample_short; do [ -s /tmp/$f.wav ] && ffmpeg -v error -y -i /tmp/$f.wav -ac 1 -ar 48000 -c:a libopus -b:a 32k /tmp/$f.ogg; done
+          ls -l /tmp/sample_full.wav /tmp/sample_short.wav /tmp/sample_full.ogg /tmp/sample_short.ogg 2>/dev/null || true
+      - name: pack
+        run: |
+          set +e
+          D="/tmp/out/data/voices/${{ inputs.voice }}"
+          echo "RAW_FOLDER_BYTES $(du -sb "$D" | cut -f1)"
+          cd /tmp/out/data/voices && rm -f /tmp/raw.zip && zip -qr /tmp/raw.zip "${{ inputs.voice }}" && echo "RAW_ZIP_BYTES $(stat -c%s /tmp/raw.zip)"
+          export FASIH_ONLY="${{ inputs.voice }}"
+          export FASIH_PREMIUM="$D"
+          cd "$GITHUB_WORKSPACE/f"
+          /usr/bin/time -f 'PACK_WALL %e s' python3 tools/make_packs.py 1.0 /tmp/pack
+          ls -l /tmp/pack
+          P="/tmp/pack/Fasih-voice-${{ inputs.voice }}.zip"
+          echo "PACK_BYTES $(stat -c%s "$P")"
+          unzip -l "$P"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sadaltager12-samples
+          path: |
+            /tmp/sample_full.wav
+            /tmp/sample_short.wav
+            /tmp/sample_full.ogg
+            /tmp/sample_short.ogg
+          if-no-files-found: ignore
+      - name: result
+        if: always()
+        run: |
+          set +e
+          V="/tmp/out/voice/${{ inputs.voice }}"
+          P="/tmp/pack/Fasih-voice-${{ inputs.voice }}.zip"
+          RF=$(du -sb "$V" 2>/dev/null | cut -f1 || echo 0)
+          ZS=$(stat -c%s /tmp/raw.zip 2>/dev/null || echo 0)
+          PS=$(stat -c%s "$P" 2>/dev/null || echo 0)
+          echo "RESULT raw_folder=${RF:-0} zip=${ZS:-0} pack=${PS:-0}"
+          grep -h '^MEASURE' /tmp/p1.log /tmp/p2.log /tmp/p3.log 2>/dev/null || true
