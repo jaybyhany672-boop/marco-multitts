@@ -1,0 +1,79 @@
+name: pack-measure
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'version string for the pack'
+        default: '1.0'
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: free disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android 2>/dev/null || true
+          df -h / | tail -1; nproc
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: deps
+        run: |
+          python3 -m pip install -q --upgrade pip
+          python3 -m pip install -q "setuptools<81" numpy scikit-learn
+          python3 -c "import numpy, sklearn; print('NUMPY', numpy.__version__, 'SKLEARN', sklearn.__version__)"
+      - name: clone fasih
+        run: |
+          git clone -q --depth 1 https://github.com/riadassoum/Fasih.git f
+          ls -l f/tools/make_packs.py f/unit/vq_units.py
+      - name: download voice parts
+        run: |
+          mkdir -p /tmp/dl
+          ids="1Plw70t2MceIhJKWk59Wzs0Tno68GEmux 1NdkmYqk9wyrT6zXG4Pw37uVz1FGGBGO6 13_qhGnQNpuQ5TQhaEMnCwbWspLvZC_Au 1o7Le0tYJhFOitGOlVOiszghaqn3CC0K3 1MuvEIEsU52qyTn_qNenUPrwUCxQIKZ86 1KjvIT9uE-4YGY0OTQLcfdskTAYWSZMC4 1mgyRQLYdp3s4PZDoRh8JLLNY6cIuYZMs 1XLKxMaQ_kvaq8rnr-GtX5bpvQGAJ5P1a 1oYwqZebvafroWFH00s-RsoruRdR5aXzv 1QGa-8y0VAHreQbQMlO951FDr-TVYTKQL 1tb8UN3vqQiztXHXFEBLkGY4RrC5CwN-X 1qet2J2cxVkIC1hBHol8KiNmpwRSWuBj- 1UtBFFSejnwQ87XywZFllN_Ys-K5nB96U 18dhUf9FSYJBhvAG9gh9WPdx1PUvPqTKS 1ZSVVcWuVzrTGQYTlMCjIulI810C3jmcL 1aBenq9UyALhdke_4y6nL1lHUxJGXqbnD 1tpot9S9iEteuXFjukp3MjNe0ZEZvO_Sx 1gmxoyDom8cEFpYa2Yn_sOJsGbVlUGIjN 1CUkqkSd4PTzP_NXcKXo3whkudwZtuLuS 12Pa3odisKCgKOXsYD1m9_ZGp1u9gqL3t 1xSSZyazaSHo9bVVhxGkMRuI_Nwg2OhPX 1EX8BJjGrh7Jly61wOcT2MEDk5xnO6Q6R"
+          i=0
+          for id in $ids; do
+            n=$(printf 'part%02d' $i)
+            ok=0
+            for try in 1 2 3; do
+              curl -sSL --retry 2 --retry-delay 3 -o "/tmp/dl/$n" "https://drive.usercontent.google.com/download?id=$id&export=download&confirm=t" && [ "$(head -c 2 "/tmp/dl/$n")" = "PK" ] && ok=1 && break
+              echo "RETRY $n try $try"; sleep 3
+            done
+            [ "$ok" = 1 ] || echo "DOWNLOAD_FAIL $n"
+            i=$((i+1))
+          done
+          ls /tmp/dl | wc -l
+          cat /tmp/dl/part* > /tmp/voice.zip
+          echo "ZIP_BYTES $(stat -c%s /tmp/voice.zip)"
+          md5sum /tmp/voice.zip
+      - name: unpack
+        run: |
+          mkdir -p /tmp/voice
+          unzip -q /tmp/voice.zip -d /tmp/voice || echo UNZIP_FAIL
+          ls /tmp/voice
+          V=$(dirname "$(find /tmp/voice -name units.bin | head -1)")
+          echo "VOICE_DIR=$V"
+          du -sh "$V"
+          echo "RAW_FOLDER_BYTES $(du -sb "$V" | cut -f1)"
+          ls -l "$V"
+      - name: zip raw folder
+        run: |
+          V=$(dirname "$(find /tmp/voice -name units.bin | head -1)")
+          cd "$(dirname "$V")"
+          zip -qr /tmp/raw.zip "$(basename "$V")"
+          echo "RAW_ZIP_BYTES $(stat -c%s /tmp/raw.zip)"
+      - name: make pack
+        run: |
+          V=$(dirname "$(find /tmp/voice -name units.bin | head -1)")
+          export FASIH_ONLY=Sadaltager
+          export FASIH_PREMIUM="$V"
+          cd f
+          /usr/bin/time -f 'PACK_WALL %e s' python3 tools/make_packs.py "${{ inputs.version }}" /tmp/pack
+          ls -l /tmp/pack
+          P=/tmp/pack/Fasih-voice-Sadaltager.zip
+          echo "PACK_BYTES $(stat -c%s "$P")"
+          unzip -l "$P"
+      - name: summary
+        run: |
+          V=$(dirname "$(find /tmp/voice -name units.bin | head -1)")
+          P=/tmp/pack/Fasih-voice-Sadaltager.zip
+          echo "RESULT raw_folder=$(du -sb "$V" | cut -f1) raw_zip=$(stat -c%s /tmp/raw.zip) pack=$(stat -c%s "$P")"
