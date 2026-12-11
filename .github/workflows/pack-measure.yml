@@ -35,7 +35,8 @@ jobs:
             n=$(printf 'part%02d' $i)
             ok=0
             for try in 1 2 3; do
-              curl -sSL --retry 2 --retry-delay 3 -o "/tmp/dl/$n" "https://drive.usercontent.google.com/download?id=$id&export=download&confirm=t" && [ "$(head -c 2 "/tmp/dl/$n")" = "PK" ] && ok=1 && break
+              curl -sSL --retry 2 --retry-delay 3 -o "/tmp/dl/$n" "https://drive.usercontent.google.com/download?id=$id&export=download&confirm=t"
+              if [ "$(stat -c%s "/tmp/dl/$n" 2>/dev/null || echo 0)" -gt 1000000 ]; then ok=1; break; fi
               echo "RETRY $n try $try"; sleep 3
             done
             [ "$ok" = 1 ] || echo "DOWNLOAD_FAIL $n"
@@ -45,6 +46,9 @@ jobs:
           cat /tmp/dl/part* > /tmp/voice.zip
           echo "ZIP_BYTES $(stat -c%s /tmp/voice.zip)"
           md5sum /tmp/voice.zip
+          M=$(md5sum /tmp/voice.zip | cut -d" " -f1)
+          echo "MD5=$M"
+          [ "$M" = "10c1562c0cb7275451a22f31285f4cb3" ] || echo "MD5_MISMATCH"
       - name: unpack
         run: |
           mkdir -p /tmp/voice
