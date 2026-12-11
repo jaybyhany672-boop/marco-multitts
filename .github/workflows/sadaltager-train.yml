@@ -91,6 +91,7 @@ jobs:
             mkdir -p "/tmp/out/data/voices/${{ inputs.voice }}"
             cp -r "$V"/* "/tmp/out/data/voices/${{ inputs.voice }}/"
             printf '%s\n' 'هَذَا نَصٌّ تَجْرِيبِيٌّ لِقِيَاسِ الصَّوْتِ، نَقْرَأُهُ بِنَفْسِ الْأُسْلُوبِ الَّذِي اعْتَمَدَهُ مَارْكُو. الْقِرَاءَةُ هَادِئَةٌ وَوَاضِحَةٌ، وَكُلُّ حَرْفٍ فِيهِ مَشْكُولٌ. فِي الصَّبَاحِ الْبَاكِرِ جَلَسَ عَلَى الشُّرْفَةِ يَقْرَأُ كِتَابًا قَدِيمًا، وَكَانَ صَوْتُ الْعَصَافِيرِ يَصِلُ إِلَيْهِ مِنْ بَعِيدٍ.' > /tmp/say.txt
+            cd f
             BIN=$(find build/rhvoice/b -type f -name 'RHVoice-test' | head -1); echo "TEST_BIN=$BIN"
             set +e
             RHVOICE_DATA_PATH=/tmp/out/data RHVOICE_CONFIG_PATH=/tmp/out/labelcfg LD_LIBRARY_PATH="$PWD/build/rhvoice/b/src/lib:$PWD/build/rhvoice/b/src/core" "$BIN" -p "${{ inputs.voice }}" -i /tmp/say.txt -o /tmp/sample.wav -R 24000 > /tmp/say.log 2>&1
